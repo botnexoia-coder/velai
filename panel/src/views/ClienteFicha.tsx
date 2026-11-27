@@ -9,8 +9,9 @@
 //  - bloqueo optimista con expected_updated_at → el 409 stale_tenant se explica;
 //  - nada sensible en el DOM.
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { confirmar } from '../components/Confirmar';
-import { api } from '../api/client';
+import { api, apiPost } from '../api/client';
 import { traducir } from '../api/errors';
 import { useToast } from '../components/Toasts';
 import { IcoTick } from '../components/icons';
@@ -134,8 +135,8 @@ const CHSTATE: Record<string, { dot: string; flag: ReactNode }> = {
 };
 
 // Redes por cliente (REDES-PLAN.md): mismo patrón que los módulos — el plan decide por
-// defecto y la excepción on/off manda. Solo Messenger tiene control: Instagram sale como
-// «Próximamente» porque el panel no ofrece lo que el webhook aún no atiende.
+// defecto y la excepción on/off manda. Instagram sólo ofrece control al habilitarse
+// explícitamente la integración para ese cliente.
 const RED_NOMBRE: Record<Red, string> = { messenger: 'Messenger', instagram: 'Instagram' };
 function redIncluida(planInfo: TenantPlanResponse, plan: Plan, kind: Red): boolean {
   const p = planInfo.catalogo.find((c) => c.id === plan);
@@ -159,6 +160,8 @@ export function ClienteFicha({ id, onClose }: { id: string | null; onClose: () =
   const { data: tenants } = useTenants(true);
   const save = useTenantSave();
   const { data: planInfo, error: planError } = useTenantPlan(tenantId);
+  const instagram = useQuery({ queryKey: ['tenantInstagram', tenantId], enabled: Boolean(tenantId),
+    queryFn: () => api<InstagramStatus>(`/api/admin/tenants/${tenantId}/instagram`), retry: false });
   const [plan, setPlan] = useState<Plan>('esencial');
   const [excepciones, setExcepciones] = useState<ModuloExcepcion[]>([]);
   const [excepcionesRedes, setExcepcionesRedes] = useState<RedExcepcion[]>([]);
@@ -375,7 +378,7 @@ export function ClienteFicha({ id, onClose }: { id: string | null; onClose: () =
                 })}
               </div>
               <div className="grid mt12" aria-label="Redes sociales">
-                {(['messenger'] as Red[]).map((kind) => {
+                {((instagram.data?.available ? ['messenger', 'instagram'] : ['messenger']) as Red[]).map((kind) => {
                   const nombre = RED_NOMBRE[kind];
                   const incluido = redIncluida(planInfo, plan, kind);
                   const excepcion = excepcionesRedes.find((r) => r.kind === kind);
@@ -400,9 +403,9 @@ export function ClienteFicha({ id, onClose }: { id: string | null; onClose: () =
                     </small>
                   </Card>;
                 })}
-                <Card label="Instagram · Próximamente">
+                {!instagram.data?.available ? <Card label="Instagram · Próximamente">
                   <small className="muted">Aún no está integrado: se podrá activar aquí cuando el canal exista.</small>
-                </Card>
+                </Card> : null}
               </div>
             </>}
           </section>
@@ -422,6 +425,7 @@ export function ClienteFicha({ id, onClose }: { id: string | null; onClose: () =
                 <b>Canales del cliente</b>
                 <Channels channels={detail?.channels ?? null} isNew={!editing} />
                 {editing ? <ConectarRed tenantId={editing.id} activa={planInfo?.redes?.find((r) => r.kind === 'messenger')?.efectivo ?? planInfo?.plan !== 'esencial'} canales={detail?.channels ?? null} /> : null}
+                {editing && instagram.data?.available ? <ConectarInstagram tenantId={editing.id} status={instagram.data} /> : null}
                 <small className="muted">
                   Se leen del enrutado real: la web funciona desde el primer día por el slug y WhatsApp llega con su
                   aprovisionamiento. {err('channel_address')}
@@ -636,6 +640,37 @@ function ConectarRed({ tenantId, activa, canales }: { tenantId: string; activa: 
       </button>
     </div>
   );
+}
+
+interface InstagramStatus { available: boolean; connected: boolean; review_required?: number; reason?: string | null; connection?: {account_id: string; username: string; enabled: number} | null }
+export function ConectarInstagram({tenantId, status}: {tenantId: string; status: InstagramStatus}) {
+  const [account, setAccount] = useState(''), [accessToken, setAccessToken] = useState('');
+  const client = useQueryClient(), toast = useToast();
+  const save = useMutation({
+    mutationFn: () => apiPost(`/api/admin/tenants/${tenantId}/instagram`, {account_id: account.trim(), access_token: accessToken.trim()}),
+    onSuccess: () => { setAccessToken(''); setAccount(''); void client.invalidateQueries({queryKey: ['tenantInstagram', tenantId]}); toast('Instagram conectado', true); },
+    onError: e => { setAccessToken(''); toast(traducir(e), false); },
+  });
+  const remove = useMutation({
+    mutationFn: () => api(`/api/admin/tenants/${tenantId}/instagram`, {method: 'DELETE'}),
+    onSuccess: () => { void client.invalidateQueries({queryKey: ['tenantInstagram', tenantId]}); toast('Instagram desconectado en Vai', true); },
+    onError: e => toast(traducir(e), false),
+  });
+  return <div className="mt8">
+    <strong>Instagram</strong>
+    {status.review_required ? <p role="alert">Hay {status.review_required} entregas que requieren revisión; no se reenvían automáticamente.</p> : null}
+    {status.connected ? <><p>@{status.connection?.username || status.connection?.account_id}</p>
+      <button type="button" className="btn alt" disabled={remove.isPending} onClick={() => {
+        void (async () => { if (await confirmar({titulo: '¿Desconectar Instagram?', cuerpo: 'Vai dejará de recibir y responder. Los mensajes guardados se conservan. La suscripción de la app se puede retirar también desde Meta.', accion: 'Desconectar', peligro: true})) remove.mutate(); })();
+      }}>Desconectar Instagram</button></> : <>
+      <p className="muted">Conecta la cuenta profesional autorizada mediante Instagram Login. El token se cifra y no vuelve a mostrarse. No cambia WhatsApp.</p>
+      <label>ID de cuenta profesional de Instagram<input aria-label="ID de cuenta profesional de Instagram" value={account} onChange={e => setAccount(e.target.value)} inputMode="numeric" autoComplete="off" /></label>
+      <label>Token de acceso de Instagram<input aria-label="Token de acceso de Instagram" type="password" value={accessToken} onChange={e => setAccessToken(e.target.value)} autoComplete="off" /></label>
+      <button type="button" className="btn alt" disabled={save.isPending || !account.trim() || !accessToken.trim()} onClick={() => {
+        void (async () => { if (await confirmar({titulo: '¿Conectar Instagram?', cuerpo: 'Se comprobará la cuenta y se suscribirá la app a sus mensajes entrantes para que Vai pueda atenderlos.', accion: 'Conectar'})) save.mutate(); })();
+      }}>Conectar Instagram</button>
+    </>}
+  </div>;
 }
 
 function Channels({ channels, isNew }: { channels: TenantChannel[] | null; isNew: boolean }) {

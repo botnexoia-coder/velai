@@ -486,7 +486,7 @@ function Thread({
                 ·<b>{c.tenant_name}</b>
               </>
             ) : null}
-            ·<span className="mono">{String(c.external_id ?? '').replace(/^(whatsapp:|messenger:)/, '').slice(0, 8)}</span>
+            ·<span className="mono">{String(c.external_id ?? '').replace(/^(whatsapp:|messenger:|instagram:)/, '').slice(0, 8)}</span>
           </span>
         </span>
         {c.unanswered > 0 ? <span className="chip warn">{c.unanswered} sin respuesta</span> : null}

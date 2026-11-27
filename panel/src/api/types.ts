@@ -526,7 +526,7 @@ export interface TenantDetail {
  */
 export type TenantChannelState = 'live' | 'inactive' | 'unrouted' | 'from_mismatch' | 'disabled' | 'off' | 'on' | 'paused' | 'preparing';
 export interface TenantChannel {
-  kind: 'web' | 'whatsapp' | 'telegram' | 'messenger';
+  kind: 'web' | 'whatsapp' | 'telegram' | 'messenger' | 'instagram';
   address: string | null;
   state: TenantChannelState;
   /** Perfil técnico que conserva el enrutado de un alias heredado. */

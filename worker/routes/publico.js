@@ -8,14 +8,18 @@
 import { bookingOrigin } from '../booking-security.js';
 import { Hono } from 'hono';
 import { adminHost, adminIdentity } from '../middleware.js';
+import { instagramWebhook } from '../instagram.js';
 import {
   HttpError, json, NO_STORE, publicCors, rateLimited, timingSafeEqual,
-  adminPageResponse, handleTwilio, handleTelegramWebhook, handleWidgetBoot,
+  adminPageResponse, handleTwilio, handleTelegramWebhook, handleWidgetBoot, handleInstagramMessage,
   handleChatPoll, handleLead, handleEventIntake, handleChat, handleCalendarCallback,
   mediaGet, MEDIA_KEY_RE,
 } from '../app.js';
 
 export const publico = new Hono();
+
+publico.on(['GET', 'POST'], '/instagram/webhook', c => instagramWebhook(c.req.raw, c.env, c.executionCtx,
+  (tenant, event, env, ctx) => handleInstagramMessage(c.get('config'), tenant, event, env, ctx)));
 
 // ── Panel v2 (React, servido como estáticos por el worker) ───────────────────
 // La SPA compilada (panel/dist) llega por el binding ASSETS (wrangler.toml [assets] con
