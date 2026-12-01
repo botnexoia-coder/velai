@@ -30,6 +30,8 @@ import { eventos as rutasEventos } from './routes/eventos.js';
 import { encryptSecret, decryptSecret } from './crypto.js';
 import { cloudflareConfigured, syncTurnstileDomains, syncAccessGroup, syncAdminGroup, verifyCfToken } from './cloudflare.js';
 import { createSubaccount, fetchSubaccount, findSubaccountByName, createContentTemplate, submitTemplateApproval, fetchApprovalStatus, createWhatsAppSender, verifySender, fetchSenderStatus, listWhatsAppSenders, updateSenderWebhook, updateSenderProfile, fetchSender } from './twilio.js';
+import { instagramText, sendInstagramText, purgeInstagramReceipts } from './instagram.js';
+import { createInstagramRoutes } from './routes/instagram.js';
 import { calendarTools, CALENDAR_TOOLS, CALENDAR_GUARDRAILS, DEFAULT_BUSINESS_HOURS, freeSlots, localToUtcMs, localDateStr, localWeekday, utcToLocalHHMM, googleAuthUrl, exchangeGoogleCode, refreshGoogleToken, revokeGoogleToken, googleBusy, createGoogleEvent, deleteGoogleEvent } from './calendar.js';
 import { templateKind, templateOptions, variablesPara, validarTexto, textoEditable, nombreRevision } from './plantillas.js';
 
@@ -522,7 +524,7 @@ async function tenantByAddress(env, address) {
 // El canal es la llave que enruta TODOS los mensajes entrantes del cliente: antes de
 // escribirlo hay que saber que no desviaría las conversaciones de otro.
 export async function assertChannelFree(env, address, tenantId) {
-  if (!/^(whatsapp|messenger):/.test(String(address || ''))) return;
+  if (!/^(whatsapp|messenger|instagram):/.test(String(address || ''))) return;
   const row = await env.DB.prepare('SELECT tenant_id FROM tenant_channels WHERE address=?').bind(address).first();
   if (row && row.tenant_id !== tenantId) throw new HttpError(409, 'address_taken');
 }
@@ -1016,6 +1018,7 @@ function summarizeTenantChannels(tenant, rawRows) {
     ? { kind: 'telegram', address: tenant.telegram_chat_title || String(tenant.telegram_chat_id), state: tenant.active ? 'live' : 'inactive' }
     : off('telegram'));
   channels.push(byKind.messenger ? routed('messenger', byKind.messenger) : off('messenger'));
+  if (byKind.instagram) channels.push(routed('instagram', byKind.instagram));
   return channels;
 }
 
@@ -2057,9 +2060,10 @@ async function captureChatLead(config, env, ctx, tenant, body, phone, messages, 
 // Se dispara con intención comercial mínima: ≥2 turnos del cliente y un resumen
 // de Haiku que detecte negocio o necesidad.
 async function captureWhatsAppLead(config, env, ctx, tenant, from, contactId, messages, convId, options = {}) {
-  const source = from.startsWith('messenger:') ? 'messenger' : 'whatsapp';
-  const mark = `lead:${source === 'messenger' ? 'messenger' : 'wa'}:${tenant.id}:${from}`;
-  const requestId = `${source === 'messenger' ? 'messenger' : 'wa'}:${tenant.id}:${contactId}`;
+  const source = /^(messenger|instagram):/.exec(from)?.[1] || 'whatsapp';
+  const prefix = source === 'whatsapp' ? 'wa' : source;
+  const mark = `lead:${prefix}:${tenant.id}:${from}`;
+  const requestId = `${prefix}:${tenant.id}:${contactId}`;
   const marked = env.KV ? await env.KV.get(mark) : null;
   if (marked) {
     await linkMarkedCapture(env, tenant, requestId, marked, convId, options.currentLeadId);
@@ -3088,6 +3092,13 @@ export async function replyWindow(env, conv) {
     return { open: true, web: true, away, seenAt: conv.visitor_seen_at || null };
   }
   if (!conv.inbox_address) return { open: false, reason: 'inbox_address_unknown' };
+  if (conv.channel === 'instagram') {
+    const row = await env.DB.prepare('SELECT MAX(inbound_at) AS last_in FROM instagram_inbound_events WHERE tenant_id=? AND account_id=? AND sender_id=?')
+      .bind(conv.tenant_id, String(conv.inbox_address).replace(/^instagram:/, ''), String(conv.external_id).replace(/^instagram:/, '')).first();
+    if (!row?.last_in) return { open: false, reason: 'no_inbound' };
+    const closesAt = new Date(row.last_in + META_WINDOW_HOURS * 3600000).toISOString();
+    return closesAt > new Date().toISOString() ? { open: true, closesAt, lastIn: new Date(row.last_in).toISOString() } : { open: false, reason: 'window_closed', closesAt };
+  }
   const row = await env.DB.prepare("SELECT MAX(created_at) AS last_in FROM conv_messages WHERE conversation_id=? AND role='user'").bind(conv.id).first();
   const lastIn = row && row.last_in;
   if (!lastIn) return { open: false, reason: 'no_inbound' };
@@ -3214,6 +3225,7 @@ async function settleTwilioReply(config, env, ctx, tenant, from, message, conv, 
   let reply = await nayaSafeBookingReply(env, conv, message, String(rawReply || ''));
   const wantsHuman = WANTS_HUMAN.test(reply);
   reply = reply.replace(WANTS_HUMAN, '').trim();
+  if (from.startsWith('instagram:')) reply = instagramText(reply);
   if (wantsHuman) {
     ctx.waitUntil(escalateToHuman(env, tenant, from, message, conv.id).catch((error) => {
       console.log(JSON.stringify({ level: 'error', code: 'handoff_alert_failed', tenant: tenant.slug, error: error.name }));
@@ -3222,14 +3234,17 @@ async function settleTwilioReply(config, env, ctx, tenant, from, message, conv, 
   const turns = [{ role: 'user', content: message }];
   if (reply || attachment) turns.push(attachmentTurn(reply, attachment));
   const trail = [...conv.messages, ...turns].slice(-CONV_WINDOW);
-  if (!await convAppend(env, conv, turns)) {
+  if (!await convAppend(env, conv, from.startsWith('instagram:') ? turns.filter(t => t.role === 'user') : turns)) {
+    if (from.startsWith('instagram:')) throw new HttpError(503, 'conversation_storage_not_configured');
     return 'No he podido guardar este turno. Por favor, vuelve a escribirlo; tu inscripción no se ha registrado en este intento.';
   }
   // Messenger usa un PSID de hasta 25 dígitos, no un E.164: pasarlo por
   // normalizePhone lo descartaba a partir de 16 y hacía inalcanzable su captura.
   const contactId = from.startsWith('messenger:')
-    ? (/^messenger:\d{5,25}$/i.test(from) ? from.slice('messenger:'.length) : '')
-    : normalizePhone(from.replace(/^whatsapp:/i, ''));
+    ? (/^messenger:\d{5,25}$/.test(from) ? from.slice('messenger:'.length) : '')
+    : from.startsWith('instagram:')
+      ? (/^instagram:\d{5,30}$/.test(from) ? from.slice('instagram:'.length) : '')
+      : normalizePhone(from.replace(/^whatsapp:/i, ''));
   if (contactId) {
     // Pedir hablar con una persona ES intención comercial suficiente: si nadie pudo
     // atender, el lead se fuerza en vez de esperar a que el resumen traiga sector o
@@ -3248,6 +3263,9 @@ async function settleTwilioReply(config, env, ctx, tenant, from, message, conv, 
 // el To del webhook (la dirección del tenant). Credenciales de la subcuenta si existe
 // — regla de oro de deliver(): los recursos de una subcuenta se operan con SUS credenciales.
 export async function sendTwilioText(env, tenant, fromAddress, toAddress, body, mediaUrls = []) {
+  if (String(fromAddress).startsWith('instagram:') || String(toAddress).startsWith('instagram:')) {
+    return sendInstagramText(env, tenant, fromAddress, toAddress, body, mediaUrls);
+  }
   const sub = tenant && tenant.twilio_subaccount_sid;
   const sid = sub || env.TWILIO_ACCOUNT_SID;
   const token = sub ? await twilioAuthTokenFor(env, tenant) : env.TWILIO_AUTH_TOKEN;
@@ -3364,21 +3382,47 @@ export async function handleTwilio(request, env, ctx, config) {
   }
   if (unsupportedMedia) message = '[Archivo recibido sin texto]';
 
+  return handleInboundMessaging(config, env, ctx, tenant, { from, to, message, hasInboundMedia, unsupportedMedia, startedAt,
+    channel: from.startsWith('messenger:') ? 'messenger' : 'whatsapp' });
+}
+
+// Autenticación y transporte se resuelven antes: el historial, tools y handoff son comunes.
+async function handleInboundMessaging(config, env, ctx, tenant, input, respond = (text, media = []) =>
+  text || media.length ? twiml(text, media) : new Response(EMPTY_TWIML, { headers: { 'Content-Type': 'text/xml; charset=utf-8' } })) {
+  const { from, to, message, hasInboundMedia, unsupportedMedia, startedAt, channel } = input;
+
   // Historial en D1 (migración 0021), namespaceado por tenant: dos clientes distintos con
   // el mismo usuario final no comparten conversación. Y por SESIÓN de 72 h, no por vida
   // del teléfono: el panel enseña conversaciones discretas en vez de un hilo infinito.
   if (!env.DB) throw new HttpError(503, 'conversation_storage_not_configured');
-  const channel = from.startsWith('messenger:') ? 'messenger' : 'whatsapp';
   // `to` es la dirección del tenant a la que escribió el cliente final: es por la que
   // hay que responder desde el panel, no por tenants.twilio_from (migración 0023).
   const conv = await convLoad(env, tenant, channel, from, to);
+  // Instagram confirma el envío por Graph antes de mostrar la respuesta en el hilo.
+  // Un rechazo o resultado incierto conserva el entrante y el recibo needs_review.
+  const appendInbound = async turns => {
+    const saved = await convAppend(env, conv, channel === 'instagram' ? turns.filter(t => t.role === 'user') : turns);
+    if (!saved && channel === 'instagram') throw new HttpError(503, 'conversation_storage_not_configured');
+    return saved;
+  };
+  if (channel === 'instagram') {
+    const transportRespond = respond;
+    respond = async (text, media = []) => {
+      const outgoing = instagramText(text);
+      const response = await transportRespond(outgoing, media);
+      if (outgoing && !await convAppend(env, conv, [{ role: 'assistant', content: outgoing }])) {
+        throw new HttpError(503, 'conversation_storage_not_configured');
+      }
+      return response;
+    };
+  }
   // El agregado histórico conserva su utilidad para informes, pero ya no mezcla
   // Messenger con WhatsApp: la fuente del lead y la conversación usan el canal real.
   if (conv.isNew) ctx.waitUntil(recordConversation(env, tenant, channel));
   const consentReply = await eventConsentReply(env, tenant, conv, channel, from, message);
   if (consentReply) {
-    await convAppend(env, conv, [{ role: 'user', content: message }, { role: 'assistant', content: consentReply }]);
-    return twiml(consentReply);
+    await appendInbound([{ role: 'user', content: message }, { role: 'assistant', content: consentReply }]);
+    return respond(consentReply);
   }
   const history = [...conv.messages, { role: 'user', content: message }].slice(-CONV_WINDOW);
   // La cuenta atrás de la toma de control vence AQUÍ además de en el cron: el cron corre
@@ -3399,26 +3443,26 @@ export async function handleTwilio(request, env, ctx, config) {
   // de una persona», y de eso se sale con el botón Reanudar de siempre.
   const humanoAlMando = ['esperando', 'humano'].includes(conv.state);
   if (humanoAlMando || (env.KV && await env.KV.get(`pause:${tenant.id}:${from}`))) {
-    await convAppend(env, conv, [{ role: 'user', content: message }]);
+    await appendInbound([{ role: 'user', content: message }]);
     console.log(JSON.stringify({ level: 'info', code: 'bot_paused', tenant: tenant.slug, state: conv.state }));
-    return new Response(EMPTY_TWIML, { headers: { 'Content-Type': 'text/xml; charset=utf-8' } });
+    return respond('');
   }
   const paymentProofReply = await eventPaymentProofReply(env, tenant, conv, hasInboundMedia);
   if (paymentProofReply) {
-    await convAppend(env, conv, [{ role: 'user', content: message }, { role: 'assistant', content: paymentProofReply }]);
-    return twiml(paymentProofReply);
+    await appendInbound([{ role: 'user', content: message }, { role: 'assistant', content: paymentProofReply }]);
+    return respond(paymentProofReply);
   }
   if (unsupportedMedia) {
     const reply = 'Todavía no puedo leer fotos, documentos ni notas de voz. Escríbeme tu consulta en texto y te ayudo.';
-    await convAppend(env, conv, [{ role: 'user', content: message }, { role: 'assistant', content: reply }]);
-    return twiml(reply);
+    await appendInbound([{ role: 'user', content: message }, { role: 'assistant', content: reply }]);
+    return respond(reply);
   }
   const hayAsesor = await advisorAvailable(env, tenant);
   const cal = await tenantCalendar(env, tenant);
-  const media = await tenantMedia(env, tenant, channel);
+  const media = channel === 'instagram' ? [] : await tenantMedia(env, tenant, channel);
   if (!cal && !media.length) {
     const raw = await callAnthropic(env, { model: 'claude-sonnet-4-6', max_tokens: WA_MAX_TOKENS, system: systemWithHandoff(config, tenant, hayAsesor), messages: history }, { tenant, retries: 0, timeoutMs: 10000, closing: 'equipo', bodyLimit: WA_BODY_LIMIT });
-    return twiml(await settleTwilioReply(config, env, ctx, tenant, from, message, conv, raw));
+    return respond(await settleTwilioReply(config, env, ctx, tenant, from, message, conv, raw));
   }
   const meta = { channel, conversationKey: from, defaultPhone: normalizePhone(from.replace(/^whatsapp:/i, '')) };
   const tools = [...(cal ? calendarTools(cal, Boolean(bookingOrigin(env))) : []), ...mediaTools(media.length > 0)];
@@ -3443,16 +3487,19 @@ export async function handleTwilio(request, env, ctx, config) {
     const raw = settleReply(first, waOpts, contentText(first)) || (meta.attachment ? `Te comparto ${meta.attachment.name}.` : '¿En qué más puedo ayudarte?');
     const reply = await settleTwilioReply(config, env, ctx, tenant, from, message, conv, raw, meta.attachment);
     await noteMediaSent(env, tenant, meta.attachment);
-    return twiml(reply, meta.attachment ? [meta.attachment.url] : []);
+    return respond(reply, meta.attachment ? [meta.attachment.url] : []);
   }
-  ctx.waitUntil((async () => {
+  const finishTools = (async () => {
     const raw = withManageLink(await runToolLoop(env, payload, tools, executor, { ...waOpts, timeoutMs: 5000 }, first)
       || (meta.attachment ? `Te comparto ${meta.attachment.name}.` : 'No he podido completar la consulta ahora mismo; el equipo te escribe enseguida.'), meta);
     if (!meta.attachment) {
       const reply = await settleTwilioReply(config, env, ctx, tenant, from, message, conv, raw);
       if (reply) {
+        if (channel === 'instagram') { await respond(reply); return; }
         const sent = await sendTwilioText(env, tenant, to, from, reply);
-        if (!sent.ok) console.log(JSON.stringify({ level: 'error', code: 'calendar_reply_failed', tenant: tenant.slug, error: sent.error || 'skipped' }));
+        if (!sent.ok) {
+          console.log(JSON.stringify({ level: 'error', code: 'calendar_reply_failed', tenant: tenant.slug, error: sent.error || 'skipped' }));
+        }
       }
       return;
     }
@@ -3469,8 +3516,26 @@ export async function handleTwilio(request, env, ctx, config) {
     }
     await settleTwilioReply(config, env, ctx, tenant, from, message, conv, raw, meta.attachment);
     await noteMediaSent(env, tenant, meta.attachment);
-  })().catch((error) => console.log(JSON.stringify({ level: 'error', code: meta.attachment ? 'media_send_failed' : 'calendar_reply_failed', tenant: tenant.slug, error: error.name }))));
-  return new Response(EMPTY_TWIML, { headers: { 'Content-Type': 'text/xml; charset=utf-8' } });
+  })();
+  // El recibo de Instagram sólo se completa después de resolver también las tools.
+  if (channel === 'instagram') await finishTools;
+  else ctx.waitUntil(finishTools.catch((error) => console.log(JSON.stringify({ level: 'error', code: meta.attachment ? 'media_send_failed' : 'calendar_reply_failed', tenant: tenant.slug, error: error.name }))));
+  return respond('');
+}
+
+export async function handleInstagramMessage(config, tenant, event, env, ctx) {
+  if (!await redActiva(env, tenant, 'instagram')) return;
+  const from = `instagram:${event.senderId}`, to = `instagram:${event.accountId}`;
+  return handleInboundMessaging(config, env, ctx, tenant, {
+    from, to, message: event.text || '[Archivo recibido sin texto]', channel: 'instagram',
+    hasInboundMedia: event.hasMedia, unsupportedMedia: !event.text, startedAt: Date.now(),
+  }, async (text, media = []) => {
+    if (text) {
+      const sent = await sendInstagramText(env, tenant, to, from, text, media);
+      if (!sent.ok) throw new HttpError(502, sent.error);
+    }
+    return new Response(null, { status: 200 });
+  });
 }
 
 export function decodeBase64Url(value) {
@@ -4753,6 +4818,7 @@ async function scheduled(env, cron) {
   // sus mensajes por ON DELETE CASCADE: 100 conversaciones pueden ser miles de filas.
   try {
     await env.DB.prepare('DELETE FROM conversations WHERE id IN (SELECT id FROM conversations WHERE expires_at <= ? LIMIT 100)').bind(now).run();
+    await purgeInstagramReceipts(env, convRetentionDays(env));
   } catch (error) {
     console.log(JSON.stringify({ level: 'error', code: 'conv_purge_failed', error: clean(String(error.message || error), 80) }));
   }
@@ -4784,6 +4850,7 @@ function buildAdminApp() {
   admin.route('/', rutasLeads);
   admin.route('/', rutasConversaciones);
   admin.route('/', rutasConexiones);
+  admin.route('/', createInstagramRoutes());
   admin.route('/', rutasBiblioteca);
   admin.route('/', rutasCalendario);
   admin.route('/', rutasEditorial);

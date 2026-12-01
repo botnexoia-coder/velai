@@ -118,7 +118,7 @@ export function cxTiles(channels: TenantChannel[]): CxTile[] {
     const st: [string, string] = kind === 'telegram' && (c.state === 'on' || c.state === 'live')
       ? ['on', 'Vinculado'] : CXST[c.state] ?? CXST['off']!;
     const address = c.address
-      ? String(c.address).replace(/^(whatsapp:|messenger:)/, '')
+      ? String(c.address).replace(/^(whatsapp:|messenger:|instagram:)/, '')
       : CX_SOON[kind]
         ? 'Canal todavía no disponible'
         : 'Sin configurar';
