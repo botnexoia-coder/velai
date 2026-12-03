@@ -123,6 +123,17 @@ test('confirmaciones de reserva suspendidas no consumen intentos ni llaman a Twi
  t.mock.method(globalThis,'fetch',async()=>assert.fail('No enviar durante la suspensión'));
  await processBookingNotifications(env);assert.equal(writes,0);
 });
+test('cron acota consultas y avanza a clientes restantes en el siguiente tick',async t=>{
+ const{api,config,env,DB}=await fixture(t);await approved(DB);
+ for(let i=0;i<10;i++){
+  const id=crypto.randomUUID();await DB.prepare('INSERT INTO tenants(id,slug,name,channel_address,system_prompt,active,created_at,updated_at,team_whatsapp) VALUES(?,?,?,?,?,1,?,?,?)').bind(id,`lote-${i}`,`Lote ${i}`,`web:lote-${i}`,'Demo',NOW.toISOString(),NOW.toISOString(),'whatsapp:+34000000003').run();
+  await api(`cobros/${id}/configurar`,'POST',config());
+ }
+ let queries=0,sends=0;env.DB={...DB,prepare(sql){queries++;return DB.prepare(sql);}};
+ t.mock.method(globalThis,'fetch',async(_url,opts)=>opts.method==='POST'?(sends++,Response.json({sid:'SM'+sends.toString(16).repeat(32)})):Response.json({status:'delivered'}));
+ await procesarCobros(env,NOW);assert.equal(sends,4);assert.ok(queries<=23,`${queries} consultas en primer tick`);
+ queries=0;await procesarCobros(env,new Date('2026-12-03T11:05:00Z'));assert.equal(sends,8);assert.ok(queries<=25,`${queries} consultas en segundo tick`);
+});
 test('plantilla de cobros se crea y consulta en la cuenta padre de Velai; no en la subcuenta de un cliente',async t=>{
  const{env,DB}=await fixture(t);const parent=await DB.prepare("SELECT id FROM tenants WHERE slug='velai'").first();
  const sid='HX'+'e'.repeat(32),calls=[];

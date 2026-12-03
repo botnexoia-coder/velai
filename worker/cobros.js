@@ -91,7 +91,13 @@ export async function procesarCobros(env, now = new Date()) {
   const rows = (await env.DB.prepare(`SELECT c.*,p.enabled,p.antelacion,p.corte_automatico,p.whatsapp,p.instrucciones,t.name,t.team_whatsapp,p.version
     FROM cobros_ciclos c JOIN cobros_perfiles p ON p.tenant_id=c.tenant_id JOIN tenants t ON t.id=c.tenant_id
     WHERE p.enabled=1 AND t.active=1 AND c.pagado_en IS NULL ORDER BY c.vencimiento,c.id`).all()).results||[];
-  let emisor, enviados=0;
+  // Cargar el ledger en bloque evita gastar consultas en cada aviso ya resuelto
+  // y permite que los ticks siguientes avancen a los clientes restantes.
+  const anteriores=(await env.DB.prepare(`SELECT a.ciclo_id,a.vencimiento,a.fase,a.destino,a.estado,a.error FROM cobros_avisos a
+    JOIN cobros_ciclos c ON c.id=a.ciclo_id WHERE c.pagado_en IS NULL AND a.vencimiento=c.vencimiento`).all()).results||[];
+  const clave=(ciclo,vencimiento,fase,destino)=>JSON.stringify([ciclo,vencimiento,fase,destino]);
+  const previos=new Map(anteriores.map(a=>[clave(a.ciclo_id,a.vencimiento,a.fase,a.destino),a]));
+  let emisor, procesados=0;
   for (const row of rows) {
     const {fase} = estadoCobro(row,row,hoy);
     if (!fase || !row.whatsapp) continue;
@@ -102,12 +108,18 @@ export async function procesarCobros(env, now = new Date()) {
     emisor ??= await emisorCobros(env);
     for (const destino of destinos) {
       const id=crypto.randomUUID(), bloqueo=destino==='sin_destino'?'sin_destinatarios':bloqueoEmisor(env,emisor);
+      const previo=previos.get(clave(row.id,row.vencimiento,fase,destino));
+      if(previo&&!['pendiente','bloqueado','cancelado'].includes(previo.estado))continue;
+      if(previo?.estado==='bloqueado'&&bloqueo===previo.error)continue;
+      // Comparte el cron con otras tareas: como máximo cuatro trabajos nuevos
+      // (incluidos bloqueados), 21 consultas propias + hasta dos conciliaciones.
+      if(procesados>=4)return;
+      procesados++;
       await env.DB.prepare(`INSERT INTO cobros_avisos(id,ciclo_id,vencimiento,fase,destino,estado,mensaje,error,created_at,updated_at)
         SELECT ?,?,?,?,?, ?,?,?,?,? WHERE EXISTS(SELECT 1 FROM cobros_ciclos c JOIN cobros_perfiles p ON p.tenant_id=c.tenant_id
         WHERE c.id=? AND c.pagado_en IS NULL AND p.enabled=1 AND p.whatsapp=1 AND p.version=?) ON CONFLICT(ciclo_id,vencimiento,fase,destino) DO NOTHING`)
         .bind(id,row.id,row.vencimiento,fase,destino,bloqueo?'bloqueado':'pendiente',mensaje,bloqueo,at,at,row.id,row.version).run();
       if (bloqueo) continue;
-      if(enviados>=20)return;
       // Una fila bloqueada es segura para volver a evaluar: nunca se intentó enviar.
       // No se reutilizan avisos de otra fase ni un destino retirado de la ficha.
       const claim=await env.DB.prepare(`UPDATE cobros_avisos SET estado='en_proceso',mensaje=?,error=NULL,updated_at=?
@@ -122,7 +134,6 @@ export async function procesarCobros(env, now = new Date()) {
         await env.DB.prepare("UPDATE cobros_avisos SET estado='cancelado',error='cuota_o_configuracion_cambiada',updated_at=? WHERE ciclo_id=? AND vencimiento=? AND fase=? AND destino=? AND estado='en_proceso'").bind(at,row.id,row.vencimiento,fase,destino).run();
         continue;
       }
-      enviados++;
       const outcome=await enviarAvisoCobro(env,emisor,destino,variables);
       await env.DB.prepare(`UPDATE cobros_avisos SET estado=?,proveedor_id=?,error=?,updated_at=? WHERE ciclo_id=? AND vencimiento=? AND fase=? AND destino=? AND estado='en_proceso'`)
         .bind(outcome.estado,outcome.sid||null,outcome.error||null,at,row.id,row.vencimiento,fase,destino).run();
@@ -133,7 +144,7 @@ export async function procesarCobros(env, now = new Date()) {
 // ningún resultado de esta consulta desencadena un nuevo envío.
 export async function conciliarAvisosCobro(env,at=new Date().toISOString()) {
   if(!env.TWILIO_ACCOUNT_SID||!env.TWILIO_AUTH_TOKEN)return;
-  const rows=(await env.DB.prepare("SELECT id,proveedor_id FROM cobros_avisos WHERE estado='aceptado' AND proveedor_id IS NOT NULL ORDER BY updated_at LIMIT 10").all()).results||[];
+  const rows=(await env.DB.prepare("SELECT id,proveedor_id FROM cobros_avisos WHERE estado='aceptado' AND proveedor_id IS NOT NULL ORDER BY updated_at LIMIT 2").all()).results||[];
   await Promise.all(rows.map(async row=>{
     if(!/^SM[0-9a-f]{32}$/i.test(row.proveedor_id))return;
     try{

@@ -65,10 +65,10 @@ se comprueba nuevamente pago, configuración y destinatario antes de llamar a Tw
 Un resultado incierto, error o caída tras el claim no provoca un reenvío automático.
 Tras 15 minutos, un envío abandonado pasa de `en_proceso` a `revisar`, sin reenviarlo. Los casos `fallido` y `revisar` requieren revisión operativa. Las filas
 bloqueadas que nunca se intentaron sí pueden hacer su primer envío al resolverse la
-configuración. El cron limita a 20 nuevas llamadas por tick.
+configuración. El cron limita a cuatro nuevos trabajos por tick y precarga el ledger para avanzar a los demás clientes sin consumir consultas en avisos ya resueltos.
 
 **Aceptado** sólo acredita el SID de Twilio, no la recepción. El cron consulta hasta
-10 SID aceptados por tick y distingue entrega/lectura confirmadas o fallo. No usa esa
+dos SID aceptados por tick y distingue entrega/lectura confirmadas o fallo. No usa esa
 consulta para reenviar mensajes.
 
 ## Instalación y activación
