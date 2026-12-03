@@ -128,8 +128,8 @@ consulta para reenviar mensajes.
 
 Las migraciones `0068_cobros_clientes.sql`, `0069_cobros_servicio_manual.sql` y
 `0070_cobros_aviso_web.sql` crean tablas vacías y campos opcionales. No asignan deudas ni fechas,
-no envía recordatorios y no cambia cuentas o canales existentes. El número 0067 está
-reservado al trabajo separado de Instagram; este módulo no lo incorpora.
+no envían recordatorios y no cambian cuentas o canales existentes. La migración
+0067_conductores.sql es anterior; las integraciones de Instagram siguen separadas.
 
 `COBROS_ACTIVOS="1"` habilita los controles del módulo en producción y staging.
 Las tablas se crean vacías: cada cliente queda fuera hasta configurar expresamente

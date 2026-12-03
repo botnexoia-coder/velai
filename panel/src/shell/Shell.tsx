@@ -19,6 +19,7 @@ import { useAvisos } from '../hooks/avisos';
 import { useToast } from '../components/Toasts';
 import { MOBILE_PREVIEW } from '../mobilePreview';
 import { ClientBillingNotice } from '../components/CobroNotice';
+import { ClientNotifications } from '../components/ClientNotifications';
 import {
   IcoBell,
   IcoBriefcase,
@@ -217,7 +218,7 @@ export function Shell() {
             }
           >
             <IcoBell />
-            <span>{avisos.on ? 'Avisos activados' : 'Activar avisos'}</span>
+            <span>{isCliente ? (avisos.on ? 'Sonido activado' : 'Activar sonido') : (avisos.on ? 'Avisos activados' : 'Activar avisos')}</span>
             {avisos.on ? <i className="alertdot" /> : null}
           </button>
           <button
@@ -252,6 +253,7 @@ export function Shell() {
           <span>La misma sesión · cambia el espacio de trabajo</span>
         </div> : null}
         {MOBILE_PREVIEW ? <p className="mobile-preview-notice">Datos reales. Esta prueba no envía mensajes ni guarda cambios.</p> : null}
+        {isCliente&&!MOBILE_PREVIEW&&me?.tenantId&&me.email?<ClientNotifications key={`${me.tenantId}:${me.email}`} tenantId={me.tenantId} email={me.email}/>:null}
         <ClientBillingNotice enabled={isCliente&&!MOBILE_PREVIEW} tenantId={me?.tenantId}/>
         <Outlet />
       </main>

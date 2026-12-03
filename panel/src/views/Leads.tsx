@@ -2,7 +2,8 @@ import { apiDownload } from '../api/client';
 // Leads: la bandeja de trabajo. Filtros arriba (la fuente sale de los DATOS, vía
 // /api/admin/stats — source es texto libre y una lista fija dejaría sin filtrar
 // cualquier landing nueva), tabla paginada por cursor y detalle en modal.
-import { useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import {useLocation,useSearchParams} from 'react-router';
 import { traducir } from '../api/errors';
 import { NbChips, StatusPill, TenantChip } from '../components/Pills';
 import { IcoSearch } from '../components/icons';
@@ -22,6 +23,8 @@ export function Leads() {
   // consulta solo cambia al pulsar «Filtrar».
   const [applied, setApplied] = useState<LeadFilters>({});
   const [openLead, setOpenLead] = useState<string | null>(null);
+  const [params]=useSearchParams(),location=useLocation();
+  useEffect(()=>{const id=params.get('lead');if(id&&/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id))setOpenLead(id);},[params,location.key]);
   const leads = useLeads(applied);
 
   const rows = useMemo(() => (leads.data ? leads.data.pages.flatMap((p) => p.leads) : []), [leads.data]);

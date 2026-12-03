@@ -11,7 +11,7 @@ import { messageAttachments, mediaHref } from '../lib/media';
 //    escribieran a mano aquí, un día dirían cosas distintas que el worker);
 //  - presencia del visitante web.
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { Link, useSearchParams } from 'react-router';
+import { Link, useLocation, useSearchParams } from 'react-router';
 import { traducir } from '../api/errors';
 import { ChIcon, CH_LABEL, IcoBack, IcoChat, IcoChevronDown, IcoDownload, IcoSearch, IcoSend, IcoSliders } from '../components/icons';
 import { useToast } from '../components/Toasts';
@@ -60,6 +60,8 @@ export function Conversaciones() {
     const linked = searchParams.get('conversation');
     return linked && CONVERSATION_ID_RE.test(linked) ? linked : null;
   });
+  const linkedLocation=useLocation();
+  useEffect(()=>{const linked=searchParams.get('conversation');if(linked&&CONVERSATION_ID_RE.test(linked))setOpenId(linked);},[searchParams,linkedLocation.key]);
   const [popOpen, setPopOpen] = useState<'' | 'filtros' | 'avail'>('');
 
   const filters = useMemo<ConvFilters>(() => {
