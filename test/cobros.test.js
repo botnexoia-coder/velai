@@ -17,6 +17,56 @@ async function fixture(t){
  const config=(extra={})=>({id:crypto.randomUUID(),version:0,enabled:true,vencimiento:'2026-11-25',dia:25,antelacion:3,corte_automatico:true,whatsapp:true,importe:10000,moneda:'EUR',instrucciones:'Referencia del contrato de prueba',...extra});
  return{DB,env,call,api,config};
 }
+test('corte manual sin cuota: aislado, auditado, idempotente y con reactivación versionada',async t=>{
+ const{api,env,DB}=await fixture(t);
+ const cut={id:crypto.randomUUID(),version:0,suspendido:true,motivo:'Revisión interna de contrato'};
+ const saved=await api(`cobros/${A}/servicio`,'POST',cut);
+ assert.equal(saved.item.suspendido,true);assert.equal(saved.item.suspension_origen,'manual');assert.equal(saved.item.perfil,null);
+ assert.equal(await cobroSuspendido(env,A),true);assert.equal(await cobroSuspendido(env,B),false);
+ await api(`cobros/${A}/servicio`,'POST',cut);
+ assert.equal((await DB.prepare("SELECT COUNT(*) AS n FROM g_auditoria WHERE accion='cobros_corte_manual'").first()).n,1);
+ const own=await api('cobros/mio','GET',undefined,CLIENTE);
+ assert.equal(own.item.suspension_origen,'manual');assert.equal(own.item.servicio.motivo,undefined);assert.equal(own.item.servicio.updated_by,undefined);assert.ok(!own.item.mensaje.includes(cut.motivo));
+ await assert.rejects(api(`cobros/${A}/servicio`,'POST',{...cut,id:crypto.randomUUID(),suspendido:false}),e=>e.code==='version_conflicto');
+ await DB.prepare('UPDATE tenants SET active=0 WHERE id=?').bind(A).run();
+ await api(`cobros/${A}/servicio`,'POST',{id:crypto.randomUUID(),version:1,suspendido:false,motivo:'Revisión finalizada'});
+ assert.equal(await cobroSuspendido(env,A),false);assert.equal((await DB.prepare('SELECT active FROM tenants WHERE id=?').bind(A).first()).active,0);
+});
+test('validación mensual se apaga por cliente sin pagar, borrar historial o levantar corte manual',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:NOW});const{api,config,env,DB}=await fixture(t);
+ const saved=await api(`cobros/${A}/configurar`,'POST',config());
+ await api(`cobros/${B}/configurar`,'POST',config());
+ const off={id:crypto.randomUUID(),version:1,enabled:false};
+ await api(`cobros/${A}/mensual`,'POST',off);await api(`cobros/${A}/mensual`,'POST',off);
+ assert.equal(await cobroSuspendido(env,A),false);assert.equal(await cobroSuspendido(env,B),true);
+ assert.equal((await DB.prepare('SELECT pagado_en FROM cobros_ciclos WHERE id=?').bind(saved.item.ciclo.id).first()).pagado_en,null);
+ await api(`cobros/${A}/servicio`,'POST',{id:crypto.randomUUID(),version:0,suspendido:true,motivo:'Pausa manual solicitada'});
+ assert.equal(await cobroSuspendido(env,A),true);
+ await api(`cobros/${A}/mensual`,'POST',{id:crypto.randomUUID(),version:2,enabled:true});
+ await api(`cobros/${A}/pago`,'POST',{id:crypto.randomUUID(),version:3,ciclo_id:saved.item.ciclo.id,fecha:'2026-12-03',referencia:'Comprobado'});
+ assert.equal(await cobroSuspendido(env,A),true,'pagar no levanta el corte manual');
+ await api(`cobros/${A}/servicio`,'POST',{id:crypto.randomUUID(),version:1,suspendido:false,motivo:'Reactivar'});
+ assert.equal(await cobroSuspendido(env,A),false);
+ await api(`cobros/${B}/servicio`,'POST',{id:crypto.randomUUID(),version:0,suspendido:true,motivo:'Manual'});
+ const lifted=await api(`cobros/${B}/servicio`,'POST',{id:crypto.randomUUID(),version:1,suspendido:false,motivo:'Retirar manual'});
+ assert.equal(lifted.item.suspension_origen,'automatico','levantar manual no elude cuota vencida');
+});
+test('controles rechazan cortes sin motivo o con módulo pausado, y mensual sin ficha',async t=>{
+ const{api,env,config}=await fixture(t);
+ await assert.rejects(api(`cobros/${A}/servicio`,'POST',{id:crypto.randomUUID(),version:0,suspendido:true,motivo:' '}),e=>e.code==='corte_motivo_requerido');
+ await assert.rejects(api(`cobros/${A}/mensual`,'POST',{id:crypto.randomUUID(),version:0,enabled:true}),e=>e.code==='cobro_sin_configurar');
+ env.COBROS_ACTIVOS='0';
+ await assert.rejects(api(`cobros/${A}/servicio`,'POST',{id:crypto.randomUUID(),version:0,suspendido:true,motivo:'Prueba'}),e=>e.code==='cobros_inactivos');
+ await api(`cobros/${A}/configurar`,'POST',config());
+ assert.equal(await cobroSuspendido(env,A),false);
+});
+test('validación mensual apagada no genera avisos ni llega al proveedor',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:NOW});const{api,config,env,DB}=await fixture(t);
+ await api(`cobros/${A}/configurar`,'POST',config());await approved(DB);
+ await api(`cobros/${A}/mensual`,'POST',{id:crypto.randomUUID(),version:1,enabled:false});
+ t.mock.method(globalThis,'fetch',async()=>assert.fail('No llamar a Twilio con validación apagada'));
+ await procesarCobros(env,NOW);assert.equal((await DB.prepare('SELECT COUNT(*) AS n FROM cobros_avisos').first()).n,0);
+});
 test('calendario Madrid, años bisiestos, mes corto y cinco días exactos',()=>{
  assert.equal(fechaCobro(new Date('2026-12-02T23:30:00Z')),'2026-12-03');
  assert.equal(siguienteVencimiento('2028-01-31',31),'2028-02-29');
@@ -110,11 +160,11 @@ test('aviso abandonado pasa a revisar sin reenvío',async t=>{
  await procesarCobros(env,NOW);const a=await DB.prepare('SELECT estado,error FROM cobros_avisos').first();
  assert.deepEqual(a,{estado:'revisar',error:'proceso_interrumpido'});assert.equal(sends,0);
 });
-test('listado con más de veinte clientes mantiene cinco consultas y no mezcla sus cuotas',async t=>{
+test('listado con más de veinte clientes mantiene seis consultas y no mezcla sus cuotas',async t=>{
  const{api,config,env,DB}=await fixture(t);await api(`cobros/${A}/configurar`,'POST',config());
  for(let i=0;i<25;i++)await DB.prepare('INSERT INTO tenants(id,slug,name,channel_address,system_prompt,active,created_at,updated_at) VALUES(?,?,?,?,?,1,?,?)').bind(crypto.randomUUID(),`demo-${i}`,`Demo ${i}`,`web:demo-${i}`,'Demo',NOW.toISOString(),NOW.toISOString()).run();
  let queries=0;env.DB={...DB,prepare(sql){queries++;return DB.prepare(sql);}};
- const list=await api('cobros');assert.equal(queries,5);assert.equal(list.items.length,29);
+ const list=await api('cobros');assert.equal(queries,6);assert.equal(list.items.length,29);
  assert.equal(list.items.filter(x=>x.ciclo).length,1);assert.equal(list.items.find(x=>x.tenant_id===A).ciclo.importe,10000);
 });
 test('confirmaciones de reserva suspendidas no consumen intentos ni llaman a Twilio',async t=>{

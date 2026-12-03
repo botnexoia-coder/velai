@@ -1,5 +1,5 @@
 import { QueryClientProvider } from '@tanstack/react-query';
-import { render,screen,within,waitFor } from '@testing-library/react';
+import { render,screen,within,waitFor,fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { afterEach,beforeEach,expect,it,vi } from 'vitest';
@@ -12,6 +12,7 @@ beforeEach(()=>sessionStorage.clear());afterEach(()=>vi.unstubAllGlobals());
 it('aviso de ventana completa se puede cerrar y reabrir; una nueva fase vuelve a avisar',async()=>{
  const user=userEvent.setup();const r=wrap(<AvisoCobro item={item}/>);
  const dialog=screen.getByRole('dialog',{name:'Aviso de pago de Velai'});
+ expect(dialog).toHaveFocus();
  expect(within(dialog).getByText(item.mensaje!)).toBeVisible();
  await user.click(within(dialog).getByRole('button',{name:'Entendido'}));
  expect(screen.queryByRole('dialog')).not.toBeInTheDocument();expect(screen.getByRole('status')).toHaveTextContent('30/11/2026');
@@ -39,4 +40,48 @@ it('cliente consulta su cuota sin botones ni destinatarios de administración',a
  vi.stubGlobal('fetch',vi.fn(async(input:RequestInfo|URL)=>String(input).endsWith('/me')?Response.json({role:'cliente',tenantId:item.tenant_id}):Response.json({item})));
  wrap(<MisPagos/>);expect(await screen.findByText(item.mensaje!)).toBeVisible();
  expect(screen.queryByRole('button',{name:'Configurar cobro'})).not.toBeInTheDocument();expect(screen.queryByText(/34000000003/)).not.toBeInTheDocument();
+});
+it('cada nuevo acceso repite el popup pendiente, sin repetirlo al refrescar datos en el mismo acceso',async()=>{
+ const user=userEvent.setup(),q=createQueryClient();
+ const r=render(<QueryClientProvider client={q}><MemoryRouter><AvisoCobro item={item}/></MemoryRouter></QueryClientProvider>);
+ await user.click(screen.getByRole('button',{name:'Entendido'}));
+ r.rerender(<QueryClientProvider client={q}><MemoryRouter><AvisoCobro item={{...item}}/></MemoryRouter></QueryClientProvider>);
+ expect(screen.queryByRole('dialog')).not.toBeInTheDocument();r.unmount();
+ wrap(<AvisoCobro item={item}/>);expect(screen.getByRole('dialog')).toBeVisible();
+ fireEvent(screen.getByRole('dialog'),new Event('cancel',{cancelable:true}));expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+});
+it('el admin previsualiza el mismo aviso sin cambiar datos ni enviar mensajes',async()=>{
+ const user=userEvent.setup(),fetcher=vi.fn(async(input:RequestInfo|URL,init?:RequestInit)=>{
+  expect(init?.method).not.toBe('POST');return String(input).endsWith('/me')?Response.json({role:'velai',socio:true}):Response.json({items:[item],automatizacion:true,whatsapp_bloqueo:null});
+ });vi.stubGlobal('fetch',fetcher);
+ wrap(<Cobros/>);await user.click(await screen.findByRole('button',{name:'Ver cobro de Cliente de ejemplo'}));
+ await user.click(screen.getByRole('button',{name:'Ver aviso del cliente'}));
+ const popup=within(screen.getByRole('dialog'));expect(popup.getByText(item.mensaje!)).toBeVisible();expect(popup.getByText('Vista previa · Así lo ve el cliente')).toBeVisible();
+ await user.click(popup.getByRole('button',{name:'Entendido'}));expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+});
+it('el corte manual no atribuye la suspensión a la fecha mensual ni muestra el motivo interno',()=>{
+ wrap(<AvisoCobro item={{...item,suspension_origen:'manual',mensaje:'El servicio está suspendido por Velai.',servicio:{suspendido:1,motivo:'Confidencial'}}}/>);
+ const popup=within(screen.getByRole('dialog'));
+ expect(popup.getByText('El servicio está suspendido por Velai.')).toBeVisible();
+ expect(popup.queryByText('Fecha de pago')).not.toBeInTheDocument();expect(popup.queryByText('Corte previsto')).not.toBeInTheDocument();expect(popup.queryByText('Confidencial')).not.toBeInTheDocument();
+});
+it('vista previa sin aviso informa al admin de que el cliente no verá popup',async()=>{
+ const user=userEvent.setup();vi.stubGlobal('fetch',vi.fn(async(input:RequestInfo|URL)=>String(input).endsWith('/me')?Response.json({role:'velai',socio:true}):Response.json({items:[{...item,estado:'al_dia',fase:null,mensaje:null}],automatizacion:true,whatsapp_bloqueo:null})));
+ wrap(<Cobros/>);await user.click(await screen.findByRole('button',{name:'Ver cobro de Cliente de ejemplo'}));await user.click(screen.getByRole('button',{name:'Ver aviso del cliente'}));
+ expect(screen.getByRole('dialog',{name:'Vista del cliente · Cliente de ejemplo'})).toHaveTextContent('El cliente no verá ningún popup');expect(screen.queryByRole('dialog',{name:'Aviso de pago de Velai'})).not.toBeInTheDocument();
+});
+it('interruptor mensual y corte manual usan versiones separadas y requieren confirmación concreta',async()=>{
+ const user=userEvent.setup(),posts:{path:string;body:Record<string,unknown>}[]=[];
+ vi.stubGlobal('fetch',vi.fn(async(input:RequestInfo|URL,init?:RequestInit)=>{
+  if(init?.method==='POST'){posts.push({path:String(input),body:JSON.parse(String(init.body))});return Response.json({ok:true});}
+  return String(input).endsWith('/me')?Response.json({role:'velai',socio:true}):Response.json({items:[{...item,servicio:{suspendido:0,version:4}}],automatizacion:true,whatsapp_bloqueo:null});
+ }));
+ wrap(<Cobros/>);await user.click(await screen.findByRole('button',{name:'Ver cobro de Cliente de ejemplo'}));
+ const control=screen.getByRole('switch',{name:'Validación mensual de Cliente de ejemplo'});expect(control).toHaveAttribute('aria-checked','true');await user.click(control);
+ let d=within(screen.getByRole('dialog'));await user.click(d.getByRole('checkbox'));await user.click(d.getByRole('button',{name:'Apagar validación mensual'}));
+ await waitFor(()=>expect(posts).toHaveLength(1));expect(posts[0]?.body).toMatchObject({version:1,enabled:false});expect(posts[0]?.path).toMatch(/\/mensual$/);
+ await waitFor(()=>expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+ await user.click(screen.getByRole('button',{name:'Cortar servicio manualmente'}));d=within(screen.getByRole('dialog'));
+ await user.type(d.getByLabelText('Motivo interno'),'Revisión del contrato');await user.click(d.getByRole('checkbox'));await user.click(d.getByRole('button',{name:'Cortar servicio manualmente'}));
+ await waitFor(()=>expect(posts).toHaveLength(2));expect(posts[1]?.body).toMatchObject({version:4,suspendido:true,motivo:'Revisión del contrato'});expect(posts[1]?.path).toMatch(/\/servicio$/);
 });

@@ -15,11 +15,15 @@ function texto(v,max){if(typeof v!=='string'||v.length>max)fail('cobros_campo_in
 function version(v){if(!Number.isSafeInteger(v)||v<0)fail('version_invalida');return v;}
 async function operacion(env,opts,fn){try{return await idempotente(env,opts,fn);}catch(e){if(String(e.message).includes('cobros_version_conflict'))throw new HttpError(409,'version_conflicto');throw e;}}
 const lock=(env,id,tenantId,v)=>env.DB.prepare('INSERT INTO cobros_operaciones(id,tenant_id,version) VALUES (?,?,?)').bind(id,tenantId,v);
-function resumenFicha(env,tenant,perfil,ciclo,ciclos,avisos,privado=false){
-  const estado=estadoCobro(perfil,ciclo,fechaCobro(),cobrosActivos(env));
+function resumenFicha(env,tenant,perfil,ciclo,ciclos,avisos,privado=false,servicio=null){
+  let estado=estadoCobro(perfil,ciclo,fechaCobro(),cobrosActivos(env));
+  const manual=Boolean(servicio?.suspendido && cobrosActivos(env));
+  const suspension_origen=manual?'manual':estado.suspendido?'automatico':null;
+  if(manual)estado={...estado,estado:'suspendido',suspendido:true};
   const publico=c=>c?{id:c.id,vencimiento:c.vencimiento,importe:c.importe,moneda:c.moneda,pagado_en:c.pagado_en}:null;
   return {tenant_id:tenant.id,nombre:tenant.name,perfil,ciclo:privado?publico(ciclo):ciclo,historial:ciclos.map(c=>privado?publico(c):c),...estado,
-    mensaje:estado.fase?avisoCobro(perfil,ciclo,tenant.name,fechaCobro(),cobrosActivos(env)):null,
+    servicio:servicio?(privado?{suspendido:servicio.suspendido}:servicio):null,suspension_origen,
+    mensaje:manual?'El servicio está suspendido por Velai. Puedes consultar tu información en el panel. Contacta con Velai para revisar la reactivación.':estado.fase?avisoCobro(perfil,ciclo,tenant.name,fechaCobro(),cobrosActivos(env)):null,
     ...(privado?{}:{destinatarios:destinosCobro(tenant.team_whatsapp),avisos}),automatizacion:cobrosActivos(env)};
 }
 export async function fichaCobro(env,tenantId,{privado=false}={}){
@@ -30,7 +34,8 @@ export async function fichaCobro(env,tenantId,{privado=false}={}){
   // El pendiente no se busca en una ventana de historial: un impago antiguo no desaparece.
   const ciclo=await env.DB.prepare('SELECT * FROM cobros_ciclos WHERE tenant_id=? AND pagado_en IS NULL').bind(tenantId).first();
   const avisos=privado?[]:(await env.DB.prepare(`SELECT a.* FROM cobros_avisos a JOIN cobros_ciclos c ON c.id=a.ciclo_id WHERE c.tenant_id=? ORDER BY a.created_at DESC LIMIT 50`).bind(tenantId).all()).results||[];
-  return resumenFicha(env,tenant,perfil,ciclo,ciclos,avisos,privado);
+  const servicio=await env.DB.prepare('SELECT * FROM cobros_servicio WHERE tenant_id=?').bind(tenantId).first();
+  return resumenFicha(env,tenant,perfil,ciclo,ciclos,avisos,privado,servicio);
 }
 
 // Única apertura al cliente; tenant sale del scope, jamás del body o la URL.
@@ -41,18 +46,50 @@ cobros.get(`${BASE}/mio`,async c=>{
 });
 cobros.get(BASE,async c=>{
   const {env,scope}=partesAdmin(c);gestor(env,scope);
-  // Cinco consultas en total, independientemente de cuántos clientes haya.
+  // Seis consultas en total, independientemente de cuántos clientes haya.
   const data=await env.DB.batch([
     env.DB.prepare('SELECT id,name,team_whatsapp FROM tenants ORDER BY name'),
     env.DB.prepare('SELECT * FROM cobros_perfiles'),
     env.DB.prepare(`SELECT * FROM(SELECT c.*,ROW_NUMBER() OVER(PARTITION BY tenant_id ORDER BY vencimiento DESC) AS posicion FROM cobros_ciclos c) WHERE posicion<=60 OR pagado_en IS NULL ORDER BY vencimiento DESC`),
     env.DB.prepare(`SELECT * FROM(SELECT a.*,c.tenant_id,ROW_NUMBER() OVER(PARTITION BY c.tenant_id ORDER BY a.created_at DESC) AS posicion FROM cobros_avisos a JOIN cobros_ciclos c ON c.id=a.ciclo_id) WHERE posicion<=50 ORDER BY created_at DESC`),
+    env.DB.prepare('SELECT * FROM cobros_servicio'),
   ]);
   const agrupar=rows=>{const m=new Map();for(const {posicion,...r} of rows){if(!m.has(r.tenant_id))m.set(r.tenant_id,[]);m.get(r.tenant_id).push(r);}return m;};
   const perfiles=new Map((data[1].results||[]).map(p=>[p.tenant_id,p])),ciclos=agrupar(data[2].results||[]),avisos=agrupar(data[3].results||[]);
-  const items=(data[0].results||[]).map(t=>{const history=ciclos.get(t.id)||[];return resumenFicha(env,t,perfiles.get(t.id)||null,history.find(x=>!x.pagado_en)||null,history,avisos.get(t.id)||[]);});
+  const servicios=new Map((data[4].results||[]).map(s=>[s.tenant_id,s]));
+  const items=(data[0].results||[]).map(t=>{const history=ciclos.get(t.id)||[];return resumenFicha(env,t,perfiles.get(t.id)||null,history.find(x=>!x.pagado_en)||null,history,avisos.get(t.id)||[],false,servicios.get(t.id)||null);});
   const emisor=await emisorCobros(env);
   return json({items,automatizacion:cobrosActivos(env),whatsapp_bloqueo:bloqueoEmisor(env,emisor)},200,NO_STORE);
+});
+cobros.post(`${BASE}/:id/mensual`,async c=>{
+  const {env,scope}=partesAdmin(c);gestor(env,scope);
+  const tenantId=uuid(c.req.param('id')),b=await readJson(c.req.raw,2000);
+  solo(b,['id','version','enabled']);
+  const id=uuid(b.id),v=version(b.version),enabled=bit(b.enabled),now=new Date().toISOString();
+  await operacion(env,{id,ruta:`cobros/${tenantId}/mensual`,huella:await huella({version:v,enabled}),actor:scope.email,now},async()=>{
+    if(!await env.DB.prepare('SELECT tenant_id FROM cobros_perfiles WHERE tenant_id=?').bind(tenantId).first())throw new HttpError(409,'cobro_sin_configurar');
+    return [lock(env,id,tenantId,v),
+      env.DB.prepare('UPDATE cobros_perfiles SET enabled=?,version=version+1,updated_at=? WHERE tenant_id=?').bind(enabled,now,tenantId),
+      env.DB.prepare(`UPDATE cobros_avisos SET estado='cancelado',error='validacion_mensual_cambiada',updated_at=? WHERE estado IN ('pendiente','bloqueado') AND ciclo_id IN(SELECT id FROM cobros_ciclos WHERE tenant_id=?)`).bind(now,tenantId),
+      auditoria(env,{actor:scope.email,accion:'cobros_mensual',objeto_tipo:'tenant',objeto_id:tenantId,detalle:{enabled},now})];
+  });
+  return json({ok:true,item:await fichaCobro(env,tenantId)},200,NO_STORE);
+});
+cobros.post(`${BASE}/:id/servicio`,async c=>{
+  const {env,scope}=partesAdmin(c);gestor(env,scope);
+  const tenantId=uuid(c.req.param('id')),b=await readJson(c.req.raw,3000);
+  solo(b,['id','version','suspendido','motivo']);
+  const id=uuid(b.id),v=version(b.version),suspendido=bit(b.suspendido),motivo=texto(b.motivo||'',300),now=new Date().toISOString();
+  if(suspendido&&!motivo)fail('corte_motivo_requerido');
+  await operacion(env,{id,ruta:`cobros/${tenantId}/servicio`,huella:await huella({version:v,suspendido,motivo}),actor:scope.email,now},async()=>{
+    if(suspendido&&!cobrosActivos(env))throw new HttpError(409,'cobros_inactivos');
+    if(!await env.DB.prepare('SELECT id FROM tenants WHERE id=?').bind(tenantId).first())throw new HttpError(404,'not_found');
+    return [env.DB.prepare('INSERT INTO cobros_servicio_operaciones(id,tenant_id,version) VALUES(?,?,?)').bind(id,tenantId,v),
+      env.DB.prepare(`INSERT INTO cobros_servicio(tenant_id,suspendido,motivo,version,updated_at,updated_by) VALUES(?,?,?,1,?,?)
+        ON CONFLICT(tenant_id) DO UPDATE SET suspendido=excluded.suspendido,motivo=excluded.motivo,version=cobros_servicio.version+1,updated_at=excluded.updated_at,updated_by=excluded.updated_by`).bind(tenantId,suspendido,motivo,now,scope.email),
+      auditoria(env,{actor:scope.email,accion:suspendido?'cobros_corte_manual':'cobros_reactivar_manual',objeto_tipo:'tenant',objeto_id:tenantId,detalle:{suspendido,motivo},now})];
+  });
+  return json({ok:true,item:await fichaCobro(env,tenantId)},200,NO_STORE);
 });
 cobros.post(`${BASE}/:id/configurar`,async c=>{
   const {env,scope}=partesAdmin(c);gestor(env,scope);

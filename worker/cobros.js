@@ -28,10 +28,12 @@ export function estadoCobro(perfil, ciclo, hoy = fechaCobro(), activo = true) {
 // Con la automatización activada, un fallo de D1 se propaga, no permite consumo.
 export async function cobroSuspendido(env, tenantId) {
   if (!cobrosActivos(env) || !tenantId) return false;
-  const row = await env.DB.prepare(`SELECT p.enabled,p.corte_automatico,c.vencimiento FROM cobros_perfiles p
-    JOIN cobros_ciclos c ON c.tenant_id=p.tenant_id AND c.pagado_en IS NULL
-    WHERE p.tenant_id=?`).bind(tenantId).first();
-  return Boolean(row?.enabled && row.corte_automatico && fechaCobro() >= sumarDias(row.vencimiento,COBROS_GRACIA));
+  const row = await env.DB.prepare(`SELECT s.suspendido,p.enabled,p.corte_automatico,c.vencimiento FROM tenants t
+    LEFT JOIN cobros_servicio s ON s.tenant_id=t.id
+    LEFT JOIN cobros_perfiles p ON p.tenant_id=t.id
+    LEFT JOIN cobros_ciclos c ON c.tenant_id=t.id AND c.pagado_en IS NULL
+    WHERE t.id=?`).bind(tenantId).first();
+  return Boolean(row?.suspendido || (row?.enabled && row.corte_automatico && row.vencimiento && fechaCobro() >= sumarDias(row.vencimiento,COBROS_GRACIA)));
 }
 export function destinosCobro(value) {
   return [...new Set(String(value||'').split(',').map(v=>v.trim()).filter(v=>/^whatsapp:\+[1-9]\d{6,14}$/.test(v)))].slice(0,10);

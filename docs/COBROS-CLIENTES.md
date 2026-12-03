@@ -18,8 +18,30 @@ cliente autenticado. La gestión requiere el permiso financiero de Velai.
 
 El aviso usa un diálogo con fondo semitransparente que cubre la ventana; se puede
 cerrar con el botón o Escape. El resumen permanece visible y permite reabrirlo.
-Se recuerda el acuse únicamente en esta pestaña, por cliente, cuota, fecha y fase.
+El acuse se conserva sólo mientras dura el acceso actual, por cliente, cuota, fecha y
+fase. Recargar o volver a entrar vuelve a mostrar el aviso pendiente. Cambiar de sección
+o refrescar sus datos en el mismo acceso no vuelve a abrirlo. No usa almacenamiento persistente.
 El diálogo no bloquea el acceso a la información del negocio.
+En la ficha de cobro, **Ver aviso del cliente** muestra el mismo popup con sus datos
+y estado, sin cambiar de cuenta, modificar cuotas ni enviar mensajes.
+
+## Controles por cliente
+
+**Validación mensual** se puede encender y apagar desde la ficha. Apagarla pausa los
+avisos web, los WhatsApp y el corte automático; conserva el vencimiento pendiente y
+el historial. No da una cuota por pagada ni levanta un corte manual. Al encenderla
+se retoma el calendario pendiente: una deuda que ya supera el margen puede volver a
+suspender el servicio de inmediato; el formulario lo advierte antes de confirmar.
+
+**Cortar servicio manualmente** funciona incluso sin ficha mensual o con la validación
+apagada. Requiere un motivo interno y confirmación explícita; **Levantar corte manual**
+retira sólo esa suspensión. El pago o el interruptor mensual no levantan el corte
+manual, y retirar el manual no elude un corte automático vigente ni otras pausas.
+No se modifica `tenants.active`, el plan, los canales o sus credenciales. El cliente
+recibe una explicación general; no se le exponen el motivo ni el actor internos.
+Las dos acciones usan versiones independientes, UUID idempotente y auditoría.
+Con la pausa global `COBROS_ACTIVOS="0"` no se aceptan nuevos cortes manuales y las
+guardas permanecen apagadas; sí se permite retirar un corte anterior.
 
 ## Registrar el pago
 
@@ -73,7 +95,7 @@ consulta para reenviar mensajes.
 
 ## Instalación y activación
 
-La migración `0068_cobros_clientes.sql` crea tablas vacías. No asigna deudas ni fechas,
+Las migraciones `0068_cobros_clientes.sql` y `0069_cobros_servicio_manual.sql` crean tablas vacías. No asignan deudas ni fechas,
 no envía recordatorios y no cambia cuentas o canales existentes. El número 0067 está
 reservado al trabajo separado de Instagram; este módulo no lo incorpora.
 
@@ -94,6 +116,8 @@ Los clientes sin perfil no quedan sujetos al cobro por desplegar el módulo.
 - `POST /api/admin/cobros/:tenantId/configurar`: UUID de operación, versión, opciones,
   cuota en unidades mínimas, moneda, vencimiento e instrucciones.
 - `POST /api/admin/cobros/:tenantId/pago`: UUID de operación, versión, cuota, fecha y referencia.
+- `POST /api/admin/cobros/:tenantId/mensual`: UUID, versión del perfil y `enabled`.
+- `POST /api/admin/cobros/:tenantId/servicio`: UUID, versión del control manual (0 si no existe), `suspendido` y motivo interno.
 - `GET /api/admin/cobros/mio`: sólo cliente; el tenant sale del scope, nunca de parámetros.
 
 La auditoría usa `g_auditoria` y los reintentos `g_idempotencia`. Un trigger reclama la
