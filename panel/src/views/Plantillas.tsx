@@ -402,7 +402,7 @@ function KindCard({
   estado: EstadoPlantilla | '';
   onTodas: () => void;
 }) {
-  const chips = chipsDeKind(data, k.kind);
+  const chips = chipsDeKind(k.kind==='aviso_cobro'?{...data,tenants:data.tenants.filter(t=>t.slug==='velai')}:data, k.kind);
   const { visibles, ocultos, atenuada } = filtraChips(chips, clienteId, estado);
   // Con UN cliente elegido, Velai edita su texto con el mismo editor que ve el cliente.
   const elegido = clienteId && k.config?.texto ? data.tenants.find((t) => t.id === clienteId) ?? null : null;

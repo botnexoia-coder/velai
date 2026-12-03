@@ -57,7 +57,8 @@ it('permite solicitar más de 500 en grupo con principal individual definido',as
  const d=within(screen.getByRole('dialog',{name:'Solicitar préstamo al equipo'}));
  await user.type(d.getByLabelText('Motivo o nombre de la solicitud'),'Apoyo conjunto');
  await user.selectOptions(d.getByLabelText('Cuenta de origen (EUR)'),'eur');
- await user.type(d.getByLabelText('Fecha acordada de devolución'),'2026-11-30');
+ const devolucion=new Date(Date.now()+7*86400000).toISOString().slice(0,10);
+ await user.type(d.getByLabelText('Fecha acordada de devolución'),devolucion);
  await user.selectOptions(d.getByLabelText('Persona 1'),'uno@velai.test');
  await user.type(d.getByLabelText('Principal de persona 1 (EUR)'),'500');
  await user.click(d.getByRole('button',{name:'Añadir participante'}));

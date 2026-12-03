@@ -174,6 +174,7 @@ export function assertOwnTenant(scope, tenantId) {
 // exigir que cada ruta abierta tenga su caso en el barrido adversario. Mantén el
 // formato de cada línea: `if (path === '...') ...` o `if (/regex/.test(path) ...`.
 export function clienteAllowed(path, method) {
+  if (path === '/api/admin/cobros/mio' && method === 'GET') return true;
   if (path === '/api/admin/leads' && method === 'GET') return true;
   if (path === '/api/admin/leads/export.csv' && method === 'GET') return true;
   if (path === '/api/admin/appointments' && method === 'GET') return true;

@@ -1,6 +1,7 @@
 // Shared booking engine. D1 owns claims; KV only caches provider busy intervals.
 import { HttpError, clean, normalizePhone, calendarAccessToken, markAppointmentCancelled, timingSafeEqual } from './app.js';
 import { DEFAULT_BUSINESS_HOURS, freeSlots, localDateStr, localWeekday, localToUtcMs, googleBusy, createGoogleEvent, deleteGoogleEvent } from './calendar.js';
+import { cobroSuspendido } from './cobros.js';
 
 export function validDate(date) {
   return typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isFinite(Date.parse(date)) && new Date(date).toISOString().slice(0, 10) === date;
@@ -104,6 +105,7 @@ export async function appointmentByToken(env, token, tenantId = null) {
   return row;
 }
 export async function bookAppointment(env, cal, service, input, meta) {
+  if (await cobroSuspendido(env, cal.tenant_id)) throw new HttpError(503, 'service_unavailable');
   const nombre = clean(input.nombre, 100);
   const telefono = normalizePhone(clean(input.telefono, 40));
   if (!nombre || !telefono) throw new HttpError(400, 'datos_incompletos');

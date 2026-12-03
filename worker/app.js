@@ -20,6 +20,8 @@ import { configuracion as rutasConfig } from './routes/config.js';
 import { biblioteca as rutasBiblioteca } from './routes/biblioteca.js';
 import { purgeMedia, tenantMedia, mediaTools, mediaSystem, mediaExecutor, recordMediaSent } from './biblioteca.js';
 import { finanzas as rutasFinanzas } from './routes/finanzas.js';
+import { cobros as rutasCobros } from './routes/cobros.js';
+import { cobroSuspendido, procesarCobros } from './cobros.js';
 import { gestion as rutasGestion } from './routes/gestion.js';
 import { fiscal as rutasFiscal } from './routes/fiscal.js';
 import { conexiones as rutasConexiones } from './routes/conexiones.js';
@@ -360,6 +362,7 @@ async function recordAiUsage(env, tenant, model, usage) {
 
 async function callAnthropicRaw(env, payload, options = {}) {
   const { retries = 1, timeoutMs = 15000, tenant = null } = options;
+  if (tenant && await cobroSuspendido(env,tenant.id)) throw new HttpError(503,'service_unavailable');
   if (!env.ANTHROPIC_API_KEY) throw new HttpError(503, 'ai_not_configured');
   await aiBudgetGuard(env, tenant);
   // Caché de prompt (CONTEXTOS-AMPLIOS fase 1): el system es estable por tenant y se
@@ -574,6 +577,7 @@ async function webTenant(env, body) {
   const slug = clean(body && body.tenant, 40) || defaultTenantSlug(env);
   const tenant = await tenantBySlug(env, slug);
   if (!tenant) throw new HttpError(400, 'invalid_tenant');
+  if (await cobroSuspendido(env, tenant.id)) throw new HttpError(503, 'service_unavailable');
   return tenant;
 }
 
@@ -1520,6 +1524,7 @@ export function leadAlertStatus(env, tenant) {
 }
 
 async function deliver(env, channel, lead, tenant) {
+  if (tenant && await cobroSuspendido(env, tenant.id)) return { skipped: true, error: 'billing_suspended' };
   if (channel === 'telegram') {
     // Entrega DUAL (decisión de Juan, 2026-08-21): el aviso del cliente va a SU chat
     // — y sin chat propio es un skip VISIBLE, no un fallback silencioso — pero a
@@ -2420,6 +2425,7 @@ async function deliverReminder(env, tenant, template, appt, variables = null) {
 // agendada NO depende de reminders_enabled (SPEC-NOTIFICACION-CITA §decisiones) — su
 // opt-in es tener la plantilla confirmacion_reserva creada y aprobada.
 async function deliverAppointmentTemplate(env, tenant, template, appt, variables) {
+  if (await cobroSuspendido(env, tenant.id)) return { skipped: true, error: 'billing_suspended' };
   if (!template || !template.sid) return { skipped: true, error: 'template_not_configured' };
   if (template.status !== 'approved') return { skipped: true, error: 'template_not_approved' };
   const sub = tenant.twilio_subaccount_sid;
@@ -2461,6 +2467,7 @@ export async function processBookingNotifications(env, appointmentId = null) {
     AND (? IS NULL OR n.appointment_id=?) ORDER BY n.updated_at LIMIT 5`)
     .bind(new Date(nowMs).toISOString(), new Date(nowMs - BOOKING_NOTIFY_FRESH_MS).toISOString(), appointmentId, appointmentId).all()).results || [];
   for (const n of due) {
+    if (await cobroSuspendido(env,n.tenant_id)) continue;
     const claimed = await env.DB.prepare("UPDATE booking_notifications SET status='sending',attempts=attempts+1,updated_at=? WHERE appointment_id=? AND tenant_id=? AND status IN ('pending','failed') AND attempts<3").bind(new Date().toISOString(),n.appointment_id,n.tenant_id).run();
     if (!claimed.meta.changes) continue;
     // No automatic retry after an ambiguous network timeout: a message might have
@@ -2471,7 +2478,8 @@ export async function processBookingNotifications(env, appointmentId = null) {
       if (!tenant || !appt || !appt.manage_token) continue;
       const template = await tenantTemplate(env,n.tenant_id,'confirmacion_reserva');
       const result = await deliverAppointmentTemplate(env,tenant,template,appt,confirmationTemplateVariables(env,tenant,appt,template && template.texto));
-      await env.DB.prepare('UPDATE booking_notifications SET status=?,updated_at=? WHERE appointment_id=? AND tenant_id=?').bind(result.ok?'sent':'failed',new Date().toISOString(),appt.id,tenant.id).run();
+      const pausado=result.skipped&&result.error==='billing_suspended';
+      await env.DB.prepare('UPDATE booking_notifications SET status=?,attempts=MAX(0,attempts-?),updated_at=? WHERE appointment_id=? AND tenant_id=?').bind(pausado?'pending':result.ok?'sent':'failed',pausado?1:0,new Date().toISOString(),appt.id,tenant.id).run();
       console.log(JSON.stringify({ level: result.ok ? 'info' : 'warn', code: result.ok ? 'booking_notification_sent' : 'booking_notification_failed', tenant: tenant.slug, error: result.error || undefined }));
     } catch (_) { console.log(JSON.stringify({level:'warn',code:'booking_notification_uncertain',tenant:n.tenant_id})); }
   }
@@ -3248,6 +3256,7 @@ async function settleTwilioReply(config, env, ctx, tenant, from, message, conv, 
 // el To del webhook (la dirección del tenant). Credenciales de la subcuenta si existe
 // — regla de oro de deliver(): los recursos de una subcuenta se operan con SUS credenciales.
 export async function sendTwilioText(env, tenant, fromAddress, toAddress, body, mediaUrls = []) {
+  if (tenant && await cobroSuspendido(env, tenant.id)) return { skipped: true, error: 'billing_suspended' };
   const sub = tenant && tenant.twilio_subaccount_sid;
   const sid = sub || env.TWILIO_ACCOUNT_SID;
   const token = sub ? await twilioAuthTokenFor(env, tenant) : env.TWILIO_AUTH_TOKEN;
@@ -3267,6 +3276,7 @@ export async function sendTwilioText(env, tenant, fromAddress, toAddress, body, 
 // Mismo molde que sendTwilioText —credenciales de la subcuenta, From = el número por el
 // que escribió el cliente— pero con ContentSid + ContentVariables en vez de Body.
 export async function sendTwilioTemplate(env, tenant, fromAddress, toAddress, contentSid, variables) {
+  if (tenant && await cobroSuspendido(env, tenant.id)) return { skipped: true, error: 'billing_suspended' };
   const sub = tenant && tenant.twilio_subaccount_sid;
   const sid = sub || env.TWILIO_ACCOUNT_SID;
   const token = sub ? await twilioAuthTokenFor(env, tenant) : env.TWILIO_AUTH_TOKEN;
@@ -3323,6 +3333,21 @@ export async function handleTwilio(request, env, ctx, config) {
   }
   if (!await validTwilioSignature(authToken, request.url, object, request.headers.get('X-Twilio-Signature') || '')) {
     throw new HttpError(403, 'invalid_twilio_signature');
+  }
+  // Se confirma el webhook sin consumir IA; no se revela la deuda al cliente final.
+  // La cuenta/canales y el acceso del negocio a sus datos permanecen intactos.
+  if (await cobroSuspendido(env, tenant.id)) {
+    const sid=clean(params.get('MessageSid')||params.get('SmsMessageSid'),40),from=clean(params.get('From'),80);
+    if(!from||!/^(SM|MM)[a-f0-9]{32}$/i.test(sid))throw new HttpError(400,'invalid_twilio_payload');
+    const receipt=`billing:twilio:${tenant.id}:${sid}`;
+    const existe=()=>env.DB.prepare(`SELECT m.id FROM conv_messages m JOIN conversations c ON c.id=m.conversation_id WHERE c.tenant_id=? AND m.client_message_id=? LIMIT 1`).bind(tenant.id,receipt).first();
+    if(!await existe()){
+      const conv=await convLoad(env,tenant,from.startsWith('messenger:')?'messenger':'whatsapp',from,to);
+      conv.clientMessageId=receipt;
+      const saved=await convAppend(env,conv,[{role:'user',content:clean(params.get('Body'),2000)||'[Archivo recibido sin texto]'}]);
+      if(!saved&&!await existe())throw new HttpError(503,'conversation_storage_not_configured');
+    }
+    return new Response(EMPTY_TWIML, { headers: { 'Content-Type': 'text/xml; charset=utf-8' } });
   }
   // Red APAGADA en «Plan y módulos» (REDES-PLAN.md): la página sigue conectada pero no se
   // atiende. 200 con TwiML vacío —un error haría que Twilio reintentara— sin IA, sin
@@ -3878,10 +3903,13 @@ async function runProvisionStep(request, env, ctx, tenant, tenantId, step, actor
   }
 
   // Los pasos siguientes operan recursos DE la subcuenta: credenciales DE la subcuenta.
-  if (!tenant.twilio_subaccount_sid) throw new HttpError(400, 'subaccount_required');
-  const token = await twilioAuthTokenFor(env, tenant);
+  // Única excepción: el cobro de Velai pertenece al emisor de la cuenta padre.
+  const cobroPadre = step === 'plantillas/aviso_cobro' && tenant.slug === 'velai' && !tenant.twilio_subaccount_sid;
+  if (!tenant.twilio_subaccount_sid && !cobroPadre) throw new HttpError(400, 'subaccount_required');
+  const token = cobroPadre ? env.TWILIO_AUTH_TOKEN : await twilioAuthTokenFor(env, tenant);
   if (!token) throw new HttpError(400, 'twilio_auth_token_missing');
-  const credentials = { sid: tenant.twilio_subaccount_sid, token };
+  const credentials = { sid: cobroPadre ? env.TWILIO_ACCOUNT_SID : tenant.twilio_subaccount_sid, token };
+  if (!credentials.sid) throw new HttpError(503,'twilio_not_configured');
 
   // REENVIAR a aprobación una plantilla que ya existe en Twilio. Descubierto con gogestión
   // (2026-08-24): Twilio aceptó el submit —quedó su línea de auditoría— pero la WABA de Meta
@@ -3933,6 +3961,7 @@ async function runProvisionStep(request, env, ctx, tenant, tenantId, step, actor
   if (plantillaStep) {
     const def = templateKind(plantillaStep[1]);
     if (!def) throw new HttpError(404, 'unknown_template_kind');
+    if (def.kind === 'aviso_cobro' && tenant.slug !== 'velai') throw new HttpError(400,'billing_template_velai_only');
     // Las entradas legacy-columnas (aviso_lead) NO se crean por aquí aunque tengan
     // content (lo tienen para la preview y para el paso `template` del
     // aprovisionamiento, que sigue siendo su alta): la puerta es la fuente.
@@ -4355,9 +4384,11 @@ async function pollTemplateApprovals(env) {
   }
   for (const row of rows) {
     try {
-      const token = await twilioAuthTokenFor(env, row);
-      if (!token || !row.twilio_subaccount_sid) continue;
-      const approval = await fetchApprovalStatus({ sid: row.twilio_subaccount_sid, token }, row.sid);
+      const cobroPadre = row.kind === 'aviso_cobro' && row.slug === 'velai' && !row.twilio_subaccount_sid;
+      const token = cobroPadre ? env.TWILIO_AUTH_TOKEN : await twilioAuthTokenFor(env, row);
+      const sid = cobroPadre ? env.TWILIO_ACCOUNT_SID : row.twilio_subaccount_sid;
+      if (!token || !sid) continue;
+      const approval = await fetchApprovalStatus({ sid, token }, row.sid);
       if (!['approved', 'rejected', 'pending', 'received'].includes(approval.status)) {
         console.log(JSON.stringify({ level: 'warn', code: 'template_status_unknown', tenant: row.slug, kind: row.kind,
           status: approval.status, keys: Object.keys(approval.raw || {}).slice(0, 8).join(',') }));
@@ -4546,6 +4577,7 @@ async function sendWeeklyReports(env, now) {
   // cero por no haber existido, no por no haber pasado nada.
   const comparable = period.prev.slice(0, 10) >= CONV_TRACKING_SINCE;
   for (const tenant of pending) {
+    if (await cobroSuspendido(env,tenant.id)) continue;
     // Reserva ANTES de enviar: un segundo tick del cron no puede mandar el mismo informe
     // dos veces. changes = 0 significa que otro tick se lo llevó o que agotó los intentos.
     const claim = await env.DB.prepare(`INSERT INTO tenant_reports (tenant_id,period_start,status,attempts,sent_at)
@@ -4703,6 +4735,9 @@ async function scheduled(env, cron) {
   try { await purgeMedia(env, now); } catch (error) { console.log(JSON.stringify({ level: 'error', code: 'media_purge_failed', error: error.name })); }
   await drainQueuedLeads(env);
   try { await pollProvisioning(env); } catch (_) {}
+  try { await procesarCobros(env); } catch (error) {
+    console.log(JSON.stringify({ level: 'error', code: 'cobros_cron_failed', error: error.name }));
+  }
   try { await pollTemplateApprovals(env); } catch (error) {
     console.log(JSON.stringify({ level: 'error', code: 'template_poll_failed', error: clean(String(error.message || error), 80) }));
   }
@@ -4779,6 +4814,7 @@ function buildAdminApp() {
   admin.use('/api/admin/*', moduloGate);
   admin.route('/', rutasConfig);
   admin.route('/', rutasFinanzas);
+  admin.route('/', rutasCobros);
   admin.route('/', rutasGestion);
   admin.route('/', rutasFiscal);
   admin.route('/', rutasLeads);
