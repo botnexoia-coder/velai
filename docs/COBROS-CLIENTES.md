@@ -131,12 +131,17 @@ Las migraciones `0068_cobros_clientes.sql`, `0069_cobros_servicio_manual.sql` y
 no envía recordatorios y no cambia cuentas o canales existentes. El número 0067 está
 reservado al trabajo separado de Instagram; este módulo no lo incorpora.
 
-`COBROS_ACTIVOS="0"` en producción y staging mantiene apagados los avisos y las
-guardas, permitiendo preparar las fichas. Para activar, validar primero en staging con
-datos sintéticos, seguir el flujo normal CI → artefacto → staging → producción, tener
-la plantilla aprobada y confirmar las fichas concretas. Después cambiar la variable a
-`"1"`. Cada perfil tiene además sus opciones de gestión, WhatsApp y corte automático.
-La pantalla indica cuando la automatización está pausada.
+`COBROS_ACTIVOS="1"` habilita los controles del módulo en producción y staging.
+Las tablas se crean vacías: cada cliente queda fuera hasta configurar expresamente
+su ficha. La autorización de publicación del 3 de diciembre deja esa configuración
+a Juanes; el despliegue no incluye altas de clientes, deudas, avisos ni cortes.
+
+La publicación sigue CI → artefacto probado → migración/deploy/humo en staging →
+producción. La vía sólo web no requiere Meta. Para los recordatorios WhatsApp se
+necesita además la plantilla Utility realmente aprobada. Cada perfil tiene sus
+opciones de validación mensual, WhatsApp y corte automático. Como pausa global de
+emergencia, `COBROS_ACTIVOS="0"` apaga avisos/guardas e impide nuevos cortes manuales
+o avisos con plazo; la pantalla muestra esa pausa y permite preparar las fichas.
 
 Un vencimiento pasado introducido expresamente puede suspender al cliente al activar
 sus opciones. Revisar la fecha de corte que muestra el formulario antes de guardar.
