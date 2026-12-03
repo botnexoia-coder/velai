@@ -37,6 +37,7 @@ export function Calendario() {
   const [params] = useSearchParams();
   const [selected, setSelected] = useState<string | null>(() => params.get('t'));
   const [section, setSection] = useState<'citas' | 'editorial'>('citas');
+  useEffect(()=>{const section=params.get('seccion');if(section==='citas'||section==='editorial')setSection(section);},[params]);
 
   // Al volver del OAuth el callback redirige con #calendar=ok:<tenantId>: se reabre SU
   // calendario (velai, el del tenant conectado; el cliente siempre el suyo).
@@ -69,7 +70,7 @@ export function Calendario() {
   useEffect(() => {
     if (!me || !tenantId || (isVelai && !tenantSlug) || lastCalendarTenant.current === tenantId) return;
     lastCalendarTenant.current = tenantId;
-    setSection(tenantSlug === 'dialogos' ? 'editorial' : 'citas');
+    setSection(params.get('seccion')==='citas'?'citas':params.get('seccion')==='editorial'?'editorial':tenantSlug === 'dialogos' ? 'editorial' : 'citas');
   }, [tenantId, tenantSlug, isVelai, me]);
 
   return (
@@ -102,7 +103,7 @@ export function Calendario() {
         <button type="button" className={`chtab${section === 'editorial' ? ' is-on' : ''}`} aria-pressed={section === 'editorial'} onClick={() => setSection('editorial')}>Planificación</button>
       </div>
       {tenantId ? section === 'editorial'
-        ? <EditorialCalendar key={tenantId} tenantId={tenantId} canEdit={me?.editorialEditable ?? (isVelai === true)} />
+        ? <EditorialCalendar key={tenantId} tenantId={tenantId} canEdit={me?.editorialEditable ?? (isVelai === true)} diaInicial={params.get('seccion')==='editorial'?params.get('dia'):null} />
         : <CalendarBody tenantId={tenantId} isCliente={isCliente === true} /> : null}
     </div>
   );
@@ -209,6 +210,8 @@ function CalendarConnected({
   const byDay = useMemo(() => apptsByDay(appts?.appointments ?? [], tz), [appts, tz]);
   const [tab, setTab] = useState<'agenda' | 'booking' | 'ajustes'>('agenda');
   const [openDay, setOpenDay] = useState<string | null>(null);
+  const [linkedParams]=useSearchParams();
+  useEffect(()=>{const day=linkedParams.get('dia');if(day&&/^\d{4}-\d{2}-\d{2}$/.test(day)&&Number.isFinite(Date.parse(day))&&new Date(`${day}T12:00:00Z`).toISOString().slice(0,10)===day){const[y,m]=day.split('-').map(Number);setMonth({y:y!,m:m!-1});setOpenDay(day);setTab('agenda');}},[linkedParams]);
 
   const shape = monthShape(month.y, month.m);
   const today = calTzDay(new Date().toISOString(), tz);

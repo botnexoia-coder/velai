@@ -21,6 +21,7 @@ import { biblioteca as rutasBiblioteca } from './routes/biblioteca.js';
 import { purgeMedia, tenantMedia, mediaTools, mediaSystem, mediaExecutor, recordMediaSent } from './biblioteca.js';
 import { finanzas as rutasFinanzas } from './routes/finanzas.js';
 import { cobros as rutasCobros } from './routes/cobros.js';
+import { notificaciones as rutasNotificaciones } from './routes/notificaciones.js';
 import { cobroSuspendido, procesarCobros } from './cobros.js';
 import { gestion as rutasGestion } from './routes/gestion.js';
 import { fiscal as rutasFiscal } from './routes/fiscal.js';
@@ -4815,6 +4816,7 @@ function buildAdminApp() {
   admin.route('/', rutasConfig);
   admin.route('/', rutasFinanzas);
   admin.route('/', rutasCobros);
+  admin.route('/', rutasNotificaciones);
   admin.route('/', rutasGestion);
   admin.route('/', rutasFiscal);
   admin.route('/', rutasLeads);

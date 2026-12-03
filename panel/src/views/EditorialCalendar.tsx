@@ -11,12 +11,13 @@ import './editorial-calendar.css';
 export interface EditorialEntry { id: string; fecha: string; titulo: string; detalle: string | null; version: number }
 type Draft = { fecha: string; titulo: string; detalle: string };
 
-export function EditorialCalendar({ tenantId, canEdit }: { tenantId: string; canEdit: boolean }) {
+export function EditorialCalendar({ tenantId, canEdit, diaInicial }: { tenantId: string; canEdit: boolean;diaInicial?:string|null }) {
   const editable = canEdit && !MOBILE_PREVIEW;
   const [month, setMonth] = useState(() => new Date(new Date().getFullYear(), new Date().getMonth(), 1));
   const [selected, setSelected] = useState(() => dayKey(new Date().getFullYear(), new Date().getMonth(), new Date().getDate()));
   const [editing, setEditing] = useState<EditorialEntry | 'new' | null>(null);
   const [actionError, setActionError] = useState('');
+  useEffect(()=>{if(diaInicial&&/^\d{4}-\d{2}-\d{2}$/.test(diaInicial)&&Number.isFinite(Date.parse(diaInicial))&&new Date(`${diaInicial}T12:00:00Z`).toISOString().slice(0,10)===diaInicial){const[y,m]=diaInicial.split('-').map(Number);setMonth(new Date(y!,m!-1,1));setSelected(diaInicial);}},[diaInicial]);
   const client = useQueryClient();
   const toast = useToast();
   const root = `/api/admin/tenants/${encodeURIComponent(tenantId)}/editorial`;
