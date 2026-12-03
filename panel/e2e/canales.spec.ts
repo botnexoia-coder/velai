@@ -56,6 +56,7 @@ async function panel(page: Page, me: Me = meVelai) {
     }
     const routes: Record<string, unknown> = {
       '/api/admin/me': me,
+      '/api/admin/cobros/mio': {item:{tenant_id:ownId,nombre:'Barbería López',perfil:null,ciclo:null,historial:[],estado:'sin_gestion',corte:null,suspendido:false,fase:null,mensaje:null,automatizacion:false}},
       '/api/admin/stats': stats,
       '/api/admin/ai-usage': { days: 30, total: { cost: 0, calls: 0, tokens: 0 }, clientes: [], porDia: [], moneda: 'USD' },
       '/api/admin/ai-balance': { month: '2026-09', included: 100, used: 0, remaining: 100, pct: 0, over: false, usedToday: 0, calls: 0, serie: [] },

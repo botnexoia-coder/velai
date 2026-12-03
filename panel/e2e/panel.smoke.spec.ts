@@ -10,6 +10,7 @@ const allowedBlockedExternal = new Set([
 ]);
 
 const routes: Record<string, unknown> = {
+  '/api/admin/cobros/mio': {item:{tenant_id:tenantId,nombre:'Velai',perfil:null,ciclo:null,historial:[],estado:'sin_gestion',corte:null,suspendido:false,fase:null,mensaje:null,automatizacion:false}},
   '/api/admin/me': {
     role: 'cliente', plan: 'profesional', modulos: ['calendario', 'citas'], tenantName: 'Velai', tenantLogo: null, tenantId,
   },
