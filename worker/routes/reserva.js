@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { cobroSuspendido } from '../cobros.js';
 import { HttpError, json, readJson, clean, processBookingNotifications } from '../app.js';
 import { localDateStr } from '../calendar.js';
 import { monthAvailability, serviceFor, genericService, createHold, bookAppointment, appointmentByToken, cancelAppointment } from '../agenda.js';
@@ -16,6 +17,8 @@ export async function bookingTenant(env, slug, enabled = true) {
   if (!/^[a-z0-9][a-z0-9-]{0,59}$/.test(slug || '')) throw new HttpError(404, 'not_found');
   const tenant = await env.DB.prepare('SELECT id,slug,name,brand_name,logo_url,brand_color,brand_color_2,accent_color,theme,web_origins,reminders_enabled FROM tenants WHERE slug=? AND active=1').bind(slug).first();
   if (!tenant) throw new HttpError(404, 'not_found');
+  // Los enlaces privados existentes se conservan para consultar/cancelar la cita.
+  if (enabled && await cobroSuspendido(env,tenant.id)) throw new HttpError(503,'service_unavailable');
   const cal = await env.DB.prepare("SELECT * FROM tenant_calendars WHERE tenant_id=? AND status='connected'").bind(tenant.id).first();
   if (!cal || (enabled && cal.booking_enabled !== 1)) throw new HttpError(404, 'not_found');
   return { tenant, cal };

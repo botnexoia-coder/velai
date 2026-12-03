@@ -19,6 +19,8 @@ import { TipHost } from './components/Tip';
 import { ConfirmarHost } from './components/Confirmar';
 
 const Finanzas = lazy(() => import('./views/Finanzas').then((m) => ({ default: m.Finanzas })));
+const Cobros = lazy(() => import('./views/Cobros').then(m=>({default:m.Cobros})));
+const MisPagos = lazy(() => import('./views/Cobros').then(m=>({default:m.MisPagos})));
 const Credito = lazy(() => import('./views/gestion/Credito').then(m=>({default:m.Credito})));
 const Compras = lazy(() => import('./views/gestion/Compras').then(m=>({default:m.Compras})));
 const Facturacion = lazy(() => import('./views/gestion/Facturacion').then(m=>({default:m.Facturacion})));
@@ -39,6 +41,8 @@ export function App() {
           <Route path="/conexiones" element={<Conexiones />} />
           <Route path="/clientes" element={<Clientes />} />
           <Route path="/finanzas" element={<Suspense fallback={<p role="status">Cargando…</p>}><Finanzas /></Suspense>} />
+          <Route path="/cobros" element={<Suspense fallback={<p role="status">Cargando…</p>}><Cobros /></Suspense>} />
+          <Route path="/mis-pagos" element={<Suspense fallback={<p role="status">Cargando…</p>}><MisPagos /></Suspense>} />
           <Route path="/credito" element={<Suspense fallback={<p role="status">Cargando…</p>}><Credito/></Suspense>} />
           <Route path="/compras" element={<Suspense fallback={<p role="status">Cargando…</p>}><Compras/></Suspense>} />
           <Route path="/facturacion" element={<Suspense fallback={<p role="status">Cargando…</p>}><Facturacion/></Suspense>} />

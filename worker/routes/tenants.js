@@ -125,7 +125,7 @@ tenants.get('/api/admin/plantillas', async (c) => {
     const registro = await leerRegistro(env, scope.tenantId);
     // `hours` = su antelación vigente: los selectores de solicitud del cliente parten
     // de lo actual para que el de→a sea honesto.
-    return json({ kinds: catalogKinds(), tenants: [{ ...plantillasDe(propio, registro, { sinSid: true }), hours: reminderHoursFor(propio) }] }, 200, NO_STORE);
+    return json({ kinds: catalogKinds().filter(k=>k.kind!=='aviso_cobro'), tenants: [{ ...plantillasDe(propio, registro, { sinSid: true }), hours: reminderHoursFor(propio) }] }, 200, NO_STORE);
   }
   // Velai: la matriz GLOBAL — filas de TODOS los clientes, sin scope a propósito
   // (la rama del cliente ya retornó arriba: estas consultas no son alcanzables por él).

@@ -76,6 +76,7 @@ AI_TENANT_MONTHLY_TOKENS = "5000000"
 # (panel/INTEGRACION.md §6). Retirar el v1 del código es un PR aparte, cuando el v2
 # lleve unos días en producción sin sustos.
 PANEL_V2 = "1"
+COBROS_ACTIVOS = "0"
 # Tenant del canal web cuando el payload no trae `tenant` (el widget de hirevai.com).
 DEFAULT_TENANT_SLUG = "velai"
 # Admins de Velai en el panel (rol completo). Fuera de D1 a propósito: una fila
@@ -231,6 +232,7 @@ AI_TENANT_DAILY_LIMIT = "50"
 AI_TENANT_MONTHLY_TOKENS = "5000000"
 # Panel v2 ENCENDIDO: staging es donde se valida antes del cutover de producción.
 PANEL_V2 = "1"
+COBROS_ACTIVOS = "0"
 DEFAULT_TENANT_SLUG = "velai"
 ADMIN_EMAILS = "botnexo.ia@gmail.com"
 SOCIOS_EMAILS = "botnexo.ia@gmail.com,juanesgarciag@gmail.com"

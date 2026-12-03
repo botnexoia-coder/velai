@@ -1,3 +1,4 @@
+import { COBRO_TEMPLATE_BODY } from './cobros.js';
 // Catálogo de plantillas de WhatsApp — EN CÓDIGO: una plantilla es un CONTRATO con el
 // código que la envía. El orden de sus variables lo llena una función concreta y los
 // payloads de sus botones los parsea el webhook. Aquí, cambiar la plantilla y cambiar a
@@ -53,6 +54,14 @@ const PAREJAS_RETOMAR = [
 ];
 
 export const TEMPLATE_CATALOG = {
+  aviso_cobro: {
+    kind: 'aviso_cobro', nombre: 'Cobro del servicio Velai', fuente: 'registro', categoria: 'UTILITY',
+    descripcion: 'Recuerda a los responsables del negocio la cuota, el vencimiento y el corte. Se configura sólo en el emisor Velai.',
+    approvalName: () => 'velai_aviso_cobro',
+    content: () => ({ friendly_name:'velai_aviso_cobro',language:'es',
+      variables:{'1':'Negocio Ejemplo','2':'100,00 EUR','3':'25/12/2026','4':'30/12/2026','5':'Pago pendiente. Sin pago se suspenderá el servicio en la fecha de corte.','6':'Contacta con Velai para confirmar el medio de pago.'},
+      types:{'twilio/text':{body:COBRO_TEMPLATE_BODY}} }),
+  },
   confirmacion_reserva: {
     kind: 'confirmacion_reserva', nombre: 'Cita agendada (confirmación)',
     descripcion: 'Avisa al cliente final por WhatsApp en cuanto su cita queda agendada, con el enlace privado para consultarla, cancelarla o cambiarla.',

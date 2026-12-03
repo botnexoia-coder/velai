@@ -196,6 +196,7 @@ const CASOS = [
   { key: 'telegram\\/topics\\/', m: ['PATCH', 'DELETE'], path: (t) => `/api/admin/tenants/${t}/telegram/topics/7`, body: { name: 'x' } },
   { key: '/api/admin/stats', m: 'GET', path: () => '/api/admin/stats' },
   { key: '/api/admin/ai-balance', m: 'GET', path: (t) => `/api/admin/ai-balance?tenant=${t}` },
+  { key: '/api/admin/cobros/mio', m: 'GET', path: (t) => `/api/admin/cobros/mio?tenant_id=${t}` },
   { key: '/api/admin/me', m: 'GET', path: () => '/api/admin/me' },
   { key: '/api/admin/escalations', m: 'GET', path: () => '/api/admin/escalations' },
   { key: '/api/admin/conversations', m: 'GET', path: () => '/api/admin/conversations' },

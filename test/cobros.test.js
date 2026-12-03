@@ -1,0 +1,139 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { sqliteD1 } from './helpers/sqlite-d1.js';
+import { testing,handleTwilio,sendTwilioText } from '../worker/app.js';
+import { cobros } from '../worker/routes/cobros.js';
+import { COBRO_TEMPLATE_BODY,fechaCobro,sumarDias,siguienteVencimiento,estadoCobro,cobroSuspendido,procesarCobros,destinosCobro } from '../worker/cobros.js';
+const A='00000000-0000-4000-8000-0000000000a1', B='00000000-0000-4000-8000-0000000000b1';
+const SOCIO={role:'velai',tenantId:null,email:'socio@velai.test',permisos:['finanzas']};
+const CLIENTE={role:'cliente',tenantId:A,email:'cliente@ejemplo.test'};
+const NOW=new Date('2026-12-03T11:00:00Z');
+async function fixture(t){
+ const DB=await sqliteD1();t.after(()=>DB.close());
+ const env={DB,COBROS_ACTIVOS:'1',TWILIO_ACCOUNT_SID:'AC'+ 'a'.repeat(32),TWILIO_AUTH_TOKEN:'token-sintetico'};
+ for(const [id,name,phone] of [[A,'Cliente A','+34000000001'],[B,'Cliente B','+34000000002']])await DB.prepare(`INSERT INTO tenants(id,slug,name,channel_address,system_prompt,active,created_at,updated_at,team_whatsapp) VALUES(?,?,?,?,?,1,?,?,?)`).bind(id,name.toLowerCase().replace(' ','-'),name,`whatsapp:${phone}`,'Demo',NOW.toISOString(),NOW.toISOString(),'whatsapp:+34000000003,whatsapp:+34000000003').run();
+ const call=(path,method='GET',body,scope=SOCIO)=>{const url=new URL(`https://admin.test/api/admin/${path}`);return testing.adminRouter(new Request(url,{method,...(body===undefined?{}:{headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})}),env,{waitUntil(){}},url.pathname,url,{},scope);};
+ const api=async(...args)=>(await call(...args)).json();
+ const config=(extra={})=>({id:crypto.randomUUID(),version:0,enabled:true,vencimiento:'2026-11-25',dia:25,antelacion:3,corte_automatico:true,whatsapp:true,importe:10000,moneda:'EUR',instrucciones:'Referencia del contrato de prueba',...extra});
+ return{DB,env,call,api,config};
+}
+test('calendario Madrid, años bisiestos, mes corto y cinco días exactos',()=>{
+ assert.equal(fechaCobro(new Date('2026-12-02T23:30:00Z')),'2026-12-03');
+ assert.equal(siguienteVencimiento('2028-01-31',31),'2028-02-29');
+ assert.equal(siguienteVencimiento('2028-02-29',31),'2028-03-31');
+ assert.equal(sumarDias('2026-10-23',5),'2026-10-28');
+ const p={enabled:1,corte_automatico:1,antelacion:3},c={vencimiento:'2026-11-25'};
+ for(const [day,phase,blocked]of[['2026-11-21',null,false],['2026-11-22','previo',false],['2026-11-25','vence_hoy',false],['2026-11-29','vencido',false],['2026-11-30','corte',true],['2026-12-03','corte',true]]){const s=estadoCobro(p,c,day);assert.equal(s.fase,phase);assert.equal(s.suspendido,blocked);}
+ assert.equal(estadoCobro({...p,antelacion:2},c,'2026-11-22').fase,null);
+ assert.equal(estadoCobro(p,c,'2026-12-03',false).suspendido,false);
+ assert.deepEqual(destinosCobro('whatsapp:+34000000003,whatsapp:+34000000003,basura'),['whatsapp:+34000000003']);
+});
+test('sin configurar no se corta; cuota atrasada se paga una vez, avanza mes y preserva otras pausas',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:NOW});const{DB,env,api,config}=await fixture(t);
+ assert.equal(await cobroSuspendido(env,A),false);
+ const saved=await api(`cobros/${A}/configurar`,'POST',config());
+ assert.equal(saved.item.suspendido,true);assert.equal(saved.item.corte,'2026-11-30');
+ assert.equal(await cobroSuspendido(env,B),false);
+ await DB.prepare('UPDATE tenants SET active=0 WHERE id=?').bind(A).run();
+ const body={id:crypto.randomUUID(),version:1,ciclo_id:saved.item.ciclo.id,fecha:'2026-12-03',referencia:'Pago comprobado'};
+ const payment=await api(`cobros/${A}/pago`,'POST',body);
+ assert.equal(payment.item.ciclo.vencimiento,'2026-12-25');assert.equal(payment.item.suspendido,false);
+ await api(`cobros/${A}/pago`,'POST',body);
+ assert.equal((await DB.prepare('SELECT COUNT(*) AS n FROM cobros_ciclos WHERE tenant_id=?').bind(A).first()).n,2);
+ assert.equal((await DB.prepare('SELECT active FROM tenants WHERE id=?').bind(A).first()).active,0);
+ assert.equal((await DB.prepare("SELECT COUNT(*) AS n FROM g_auditoria WHERE accion='cobros_pago'").first()).n,1);
+ const cash=await DB.prepare('SELECT COUNT(*) AS n FROM fin_movimientos').first();assert.equal(cash.n,0);
+ await assert.rejects(api(`cobros/${A}/pago`,'POST',{...body,referencia:'Otro importe'}),e=>e.code==='idempotencia_conflicto');
+});
+test('versiones concurrentes y payloads inválidos no corrompen el calendario',async t=>{
+ const{api,config,DB}=await fixture(t);const body=config();
+ await api(`cobros/${A}/configurar`,'POST',body);
+ await assert.rejects(api(`cobros/${A}/configurar`,'POST',{...body,id:crypto.randomUUID()}),e=>e.code==='version_conflicto');
+ assert.equal((await DB.prepare('SELECT COUNT(*) AS n FROM cobros_operaciones').first()).n,1);
+ for(const extra of[{vencimiento:'2026-02-30'},{dia:32},{antelacion:1},{importe:-1},{moneda:'ABC'},{enabled:'true'},{ajeno:B}])await assert.rejects(api(`cobros/${B}/configurar`,'POST',config(extra)),e=>e.status===400);
+});
+test('aislamiento: cliente sólo lee su cuota, no accede al listado ni confirma pagos',async t=>{
+ const{api,call,config,env}=await fixture(t);
+ await api(`cobros/${A}/configurar`,'POST',config());await api(`cobros/${B}/configurar`,'POST',config({importe:987654}));
+ const own=await api(`cobros/mio?tenant_id=${B}`,'GET',undefined,CLIENTE);
+ assert.equal(own.item.tenant_id,A);assert.equal(own.item.ciclo.importe,10000);assert.equal(own.item.destinatarios,undefined);assert.equal(own.item.avisos,undefined);
+ for(const route of cobros.routes.filter(r=>r.path!=='/api/admin/cobros/mio')){
+  const original=env.DB;env.DB={prepare(){assert.fail('No consultar sin permiso');}};
+  try{await assert.rejects(call(route.path.replace('/api/admin/','').replace(':id',A),route.method,route.method==='POST'?{}:undefined,CLIENTE),e=>e.status===403);}finally{env.DB=original;}
+ }
+});
+async function approved(DB){await DB.prepare("UPDATE tenants SET twilio_from=?,twilio_subaccount_sid=NULL WHERE slug='velai'").bind('whatsapp:+34000000004').run();await DB.prepare("INSERT INTO tenant_templates(tenant_id,kind,sid,status,categoria,created_at,updated_at) SELECT id,'aviso_cobro',?,'approved','UTILITY',?,? FROM tenants WHERE slug='velai'").bind('HX'+'b'.repeat(32),NOW.toISOString(),NOW.toISOString()).run();}
+test('avisos por destinatario sin duplicados con ticks concurrentes; pago cancela siguientes fases',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:NOW});const{api,config,env,DB}=await fixture(t);await approved(DB);
+ const saved=await api(`cobros/${A}/configurar`,'POST',config({vencimiento:'2026-12-06',dia:6}));
+ let sends=0;t.mock.method(globalThis,'fetch',async(_url,opts)=>{if(opts.method!=='POST')return Response.json({status:'delivered'});sends++;const form=new URLSearchParams(opts.body);assert.equal(form.get('ContentSid'),'HX'+'b'.repeat(32));assert.equal(form.has('Body'),false);assert.match(form.get('ContentVariables'),/06\/12\/2026/);return Response.json({sid:'SM'+'c'.repeat(32)});});
+ await Promise.all([procesarCobros(env,NOW),procesarCobros(env,NOW)]);assert.equal(sends,1);
+ const a=await DB.prepare('SELECT * FROM cobros_avisos').first();assert.equal(a.estado,'aceptado');assert.match(a.mensaje,/11\/12\/2026/);assert.ok(COBRO_TEMPLATE_BODY.includes('{{6}}'));
+ await api(`cobros/${A}/pago`,'POST',{id:crypto.randomUUID(),version:1,ciclo_id:saved.item.ciclo.id,fecha:'2026-12-03',referencia:'Confirmado'});
+ await procesarCobros(env,new Date('2026-12-06T11:00:00Z'));assert.equal(sends,1);
+});
+test('plantilla ausente bloquea visible; aprobación permite primer intento; timeout nunca se reenvía',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:NOW});const{api,config,env,DB}=await fixture(t);await api(`cobros/${A}/configurar`,'POST',config());
+ let sends=0;t.mock.method(globalThis,'fetch',async()=>{sends++;throw new Error('timeout simulado');});
+ await procesarCobros(env,NOW);assert.equal(sends,0);assert.equal((await DB.prepare('SELECT estado FROM cobros_avisos').first()).estado,'bloqueado');
+ await approved(DB);await procesarCobros(env,NOW);await procesarCobros(env,NOW);assert.equal(sends,1);assert.equal((await DB.prepare('SELECT estado FROM cobros_avisos').first()).estado,'revisar');
+});
+test('suspensión bloquea Twilio firmado antes de IA y salida; flag apagado no consulta cobros',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:NOW});const{api,config,env}=await fixture(t);await api(`cobros/${A}/configurar`,'POST',config());
+ t.mock.method(globalThis,'fetch',async()=>assert.fail('No gastar ni enviar con suspensión'));
+ const params={AccountSid:env.TWILIO_ACCOUNT_SID,To:'whatsapp:+34000000001',From:'whatsapp:+34000000009',Body:'Hola',MessageSid:'SM'+'d'.repeat(32)};
+ const url='https://worker.test/';const encoded=url+Object.keys(params).sort().map(k=>k+params[k]).join('');
+ const key=await crypto.subtle.importKey('raw',new TextEncoder().encode(env.TWILIO_AUTH_TOKEN),{name:'HMAC',hash:'SHA-1'},false,['sign']);
+ const sig=btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.sign('HMAC',key,new TextEncoder().encode(encoded)))));
+ const request=()=>new Request(url,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded','X-Twilio-Signature':sig},body:new URLSearchParams(params)});
+ const response=await handleTwilio(request(),env,{waitUntil(){}},{});
+ assert.equal(response.status,200);assert.ok(!(await response.text()).includes('<Message>'));
+ await handleTwilio(request(),env,{waitUntil(){}},{});
+ assert.equal((await env.DB.prepare("SELECT COUNT(*) AS n FROM conv_messages WHERE text='Hola'").first()).n,1,'guardar entrante sin IA ni duplicar el reintento');
+ assert.equal((await sendTwilioText(env,{id:A},params.To,params.From,'test')).error,'billing_suspended');
+ assert.equal(await cobroSuspendido({COBROS_ACTIVOS:'0',DB:{prepare(){assert.fail('off no consulta');}}},A),false);
+});
+test('aplazar la cuota permite avisar de la nueva fecha y conserva las entregas anteriores',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:NOW});const{api,config,env,DB}=await fixture(t);await approved(DB);
+ await api(`cobros/${A}/configurar`,'POST',config({vencimiento:'2026-12-06'}));
+ let sends=0;t.mock.method(globalThis,'fetch',async(_url,opts)=>opts.method==='POST'?(sends++,Response.json({sid:'SM'+String(sends).repeat(32)})):Response.json({status:'delivered'}));
+ await procesarCobros(env,NOW);
+ await api(`cobros/${A}/configurar`,'POST',config({version:1,vencimiento:'2026-12-07'}));
+ await procesarCobros(env,new Date('2026-12-04T11:00:00Z'));await procesarCobros(env,new Date('2026-12-04T11:05:00Z'));
+ assert.equal(sends,2);const rows=(await DB.prepare('SELECT vencimiento,estado FROM cobros_avisos ORDER BY vencimiento').all()).results;
+ assert.deepEqual(rows.map(x=>x.vencimiento),['2026-12-06','2026-12-07']);assert.ok(rows.every(x=>x.estado==='entregado'));
+});
+test('aviso abandonado pasa a revisar sin reenvío',async t=>{
+ const{api,config,env,DB}=await fixture(t);await api(`cobros/${A}/configurar`,'POST',config());await procesarCobros(env,NOW);
+ await DB.prepare("UPDATE cobros_avisos SET estado='en_proceso',updated_at='2026-12-03T10:00:00Z'").run();
+ let sends=0;t.mock.method(globalThis,'fetch',async()=>{sends++;assert.fail('No reenviar un resultado incierto');});
+ await procesarCobros(env,NOW);const a=await DB.prepare('SELECT estado,error FROM cobros_avisos').first();
+ assert.deepEqual(a,{estado:'revisar',error:'proceso_interrumpido'});assert.equal(sends,0);
+});
+test('listado con más de veinte clientes mantiene cinco consultas y no mezcla sus cuotas',async t=>{
+ const{api,config,env,DB}=await fixture(t);await api(`cobros/${A}/configurar`,'POST',config());
+ for(let i=0;i<25;i++)await DB.prepare('INSERT INTO tenants(id,slug,name,channel_address,system_prompt,active,created_at,updated_at) VALUES(?,?,?,?,?,1,?,?)').bind(crypto.randomUUID(),`demo-${i}`,`Demo ${i}`,`web:demo-${i}`,'Demo',NOW.toISOString(),NOW.toISOString()).run();
+ let queries=0;env.DB={...DB,prepare(sql){queries++;return DB.prepare(sql);}};
+ const list=await api('cobros');assert.equal(queries,5);assert.equal(list.items.length,29);
+ assert.equal(list.items.filter(x=>x.ciclo).length,1);assert.equal(list.items.find(x=>x.tenant_id===A).ciclo.importe,10000);
+});
+test('confirmaciones de reserva suspendidas no consumen intentos ni llaman a Twilio',async t=>{
+ const{processBookingNotifications}=await import('../worker/app.js');
+ let writes=0;const env={COBROS_ACTIVOS:'1',BOOKING_ORIGIN:'https://citas.test',DB:{prepare(sql){return{bind(){return this;},async all(){return{results:[{appointment_id:'demo',tenant_id:A}]};},async first(){assert.match(sql,/cobros_perfiles/);return{enabled:1,corte_automatico:1,vencimiento:'2025-01-01'};},async run(){writes++;return{meta:{changes:1}};}};}}};
+ t.mock.method(globalThis,'fetch',async()=>assert.fail('No enviar durante la suspensión'));
+ await processBookingNotifications(env);assert.equal(writes,0);
+});
+test('plantilla de cobros se crea y consulta en la cuenta padre de Velai; no en la subcuenta de un cliente',async t=>{
+ const{env,DB}=await fixture(t);const parent=await DB.prepare("SELECT id FROM tenants WHERE slug='velai'").first();
+ const sid='HX'+'e'.repeat(32),calls=[];
+ t.mock.method(globalThis,'fetch',async(url,opts)=>{
+  calls.push(String(url));assert.equal(opts.headers.Authorization,`Basic ${btoa(`${env.TWILIO_ACCOUNT_SID}:${env.TWILIO_AUTH_TOKEN}`)}`);
+  if(opts.method==='GET')return Response.json({whatsapp:{status:'approved',category:'UTILITY'}});
+  return Response.json({sid});
+ });
+ const r=await testing.handleProvision(new Request('https://admin.test/',{method:'POST'}),env,{waitUntil(p){p?.catch(()=>{});}},parent.id,'plantillas/aviso_cobro',SOCIO.email);
+ assert.equal(r.status,201);assert.equal(calls.length,2);
+ await testing.pollTemplateApprovals(env);
+ const saved=await DB.prepare("SELECT status,categoria FROM tenant_templates WHERE tenant_id=? AND kind='aviso_cobro'").bind(parent.id).first();
+ assert.deepEqual(saved,{status:'approved',categoria:'UTILITY'});
+});

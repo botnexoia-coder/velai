@@ -18,6 +18,7 @@ import { useMe } from '../hooks/queries';
 import { useAvisos } from '../hooks/avisos';
 import { useToast } from '../components/Toasts';
 import { MOBILE_PREVIEW } from '../mobilePreview';
+import { ClientBillingNotice } from '../components/CobroNotice';
 import {
   IcoBell,
   IcoBriefcase,
@@ -177,6 +178,7 @@ export function Shell() {
           {/* El cliente ve SUS plantillas (solo lectura) aquí, tras Conexiones — no
               tiene sección Sistema. Velai la sigue teniendo en Sistema, abajo. */}
           {isCliente ? <Tab to="/plantillas" label="Plantillas" icon={<IcoTemplate />} /> : null}
+          {isCliente && !MOBILE_PREVIEW ? <Tab to="/mis-pagos" label="Mi cuota" icon={<IcoCalendar />} /> : null}
           {isVelai ? <Tab to="/clientes" label="Clientes" icon={<IcoBriefcase />} /> : null}
         </nav>
         {isVelai && me.socio === true ? (
@@ -184,6 +186,7 @@ export function Shell() {
             <div className="navlabel">Administración</div>
             <nav className="tabs" aria-label="Administración">
               <Tab to="/finanzas" label="Finanzas" icon={<IcoBriefcase />} />
+              {!MOBILE_PREVIEW ? <Tab to="/cobros" label="Cobros de clientes" icon={<IcoCalendar />} /> : null}
               <Tab to="/credito" label="Créditos recibidos" icon={<IcoDashboard />} />
               <Tab to="/compras" label="Compras" icon={<IcoBriefcase />} />
               <Tab to="/vehiculos" label="Vehículos y viajes" icon={<IcoBriefcase />} />
@@ -249,6 +252,7 @@ export function Shell() {
           <span>La misma sesión · cambia el espacio de trabajo</span>
         </div> : null}
         {MOBILE_PREVIEW ? <p className="mobile-preview-notice">Datos reales. Esta prueba no envía mensajes ni guarda cambios.</p> : null}
+        <ClientBillingNotice enabled={isCliente&&!MOBILE_PREVIEW} tenantId={me?.tenantId}/>
         <Outlet />
       </main>
       {MOBILE_PREVIEW ? <nav className="mobile-preview-nav" aria-label="Navegación móvil">
