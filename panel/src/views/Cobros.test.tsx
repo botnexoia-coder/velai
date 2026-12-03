@@ -41,6 +41,32 @@ it('cliente consulta su cuota sin botones ni destinatarios de administración',a
  wrap(<MisPagos/>);expect(await screen.findByText(item.mensaje!)).toBeVisible();
  expect(screen.queryByRole('button',{name:'Configurar cobro'})).not.toBeInTheDocument();expect(screen.queryByText(/34000000003/)).not.toBeInTheDocument();
 });
+it('publicar aviso web conserva vencimiento, mantiene el formulario al fallar y previsualiza el resultado real',async()=>{
+ const user=userEvent.setup(),posts:Record<string,unknown>[]=[];let row=item;
+ vi.stubGlobal('fetch',vi.fn(async(input:RequestInfo|URL,init?:RequestInit)=>{
+  if(init?.method==='POST'){
+   expect(String(input)).toMatch(/\/aviso-web$/);const b=JSON.parse(String(init.body));posts.push(b);
+   if(posts.length===1)return Response.json({error:'request_failed'},{status:503});
+   row={...item,estado:'vencido',suspendido:false,corte:b.corte,mensaje:'Tienes un pago pendiente del 25/11/2026. Te damos un plazo antes del corte.',ciclo:{...item.ciclo!,corte_diferido:b.corte,aviso_web_id:b.id,aviso_web_texto:b.mensaje}};
+   return Response.json({ok:true,item:row});
+  }
+  return String(input).endsWith('/me')?Response.json({role:'velai',socio:true}):Response.json({items:[row],automatizacion:true,whatsapp_bloqueo:null});
+ }));
+ wrap(<Cobros/>);await user.click(await screen.findByRole('button',{name:'Ver cobro de Cliente de ejemplo'}));await user.click(screen.getByRole('button',{name:'Avisar en web y dar plazo'}));
+ let d=within(screen.getByRole('dialog',{name:'Aviso web y plazo · Cliente de ejemplo'}));
+ const corte=(d.getByLabelText('Fecha de corte') as HTMLInputElement).value;expect(corte).toBeTruthy();expect(d.getByText('25/11/2026')).toBeVisible();
+ await user.type(d.getByLabelText('Mensaje adicional para el cliente (opcional)'),'Te avisamos antes de cortar');await user.click(d.getByRole('checkbox'));await user.click(d.getByRole('button',{name:'Publicar aviso y dar plazo'}));await d.findByRole('alert');
+ expect(d.getByLabelText('Fecha de corte')).toHaveValue(corte);await user.click(d.getByRole('button',{name:'Publicar aviso y dar plazo'}));
+ d=within(await screen.findByRole('dialog',{name:'Aviso de pago de Velai'}));expect(d.getByText(row.mensaje!)).toBeVisible();expect(posts).toHaveLength(2);expect(posts[0]).toEqual(posts[1]);expect(posts[0]).toMatchObject({version:1,ciclo_id:item.ciclo!.id,corte,mensaje:'Te avisamos antes de cortar'});
+});
+it('un aviso web nuevo vuelve a abrir el popup aunque no cambien la cuota ni su fase',async()=>{
+ const user=userEvent.setup(),q=createQueryClient();
+ const a={...item,ciclo:{...item.ciclo!,aviso_web_id:'primero'}};
+ const r=render(<QueryClientProvider client={q}><MemoryRouter><AvisoCobro item={a}/></MemoryRouter></QueryClientProvider>);
+ await user.click(screen.getByRole('button',{name:'Entendido'}));expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+ r.rerender(<QueryClientProvider client={q}><MemoryRouter><AvisoCobro item={{...a,ciclo:{...a.ciclo,aviso_web_id:'segundo'},mensaje:'Nuevo plazo comunicado en la web'}}/></MemoryRouter></QueryClientProvider>);
+ expect(screen.getByRole('dialog')).toHaveTextContent('Nuevo plazo comunicado en la web');
+});
 it('cada nuevo acceso repite el popup pendiente, sin repetirlo al refrescar datos en el mismo acceso',async()=>{
  const user=userEvent.setup(),q=createQueryClient();
  const r=render(<QueryClientProvider client={q}><MemoryRouter><AvisoCobro item={item}/></MemoryRouter></QueryClientProvider>);

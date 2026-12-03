@@ -45,6 +45,37 @@ guardas permanecen apagadas; sí se permite retirar un corte anterior.
 
 ## Registrar el pago
 
+### Cuota antigua: avisar en la web antes de cortar
+
+En una cuota vencida, **Avisar en web y dar plazo** permite publicar un aviso para
+los próximos accesos y elegir una fecha futura de corte. Ejemplo: pago pendiente del
+25 de noviembre, servicio hasta el 3 de diciembre inclusive y corte el 4 de diciembre
+a las **00:00 de Madrid**. Se conserva el vencimiento original y el día habitual del mes.
+
+El formulario admite un texto adicional, explica el último día con servicio y requiere
+confirmar la publicación y el corte programado. En una sola transacción activa la
+validación mensual y el corte automático, concede el plazo, registra la auditoría y
+cancela los recordatorios aún no intentados. Nunca se activa durante un instante la
+fecha antigua. Exige cuota vencida e impaga del cliente, fecha futura y una versión
+vigente. No permite adelantar un plazo ya concedido ni eludir un corte manual activo;
+con el módulo global apagado no publica el aviso.
+
+Esta cuota se avisa **sólo en la web**, sin enviar WhatsApp ni reutilizar una plantilla
+que prometa el calendario normal de cinco días. No modifica la preferencia WhatsApp
+del perfil. Publicado no significa leído: el aviso aparece en los próximos accesos,
+incluidos los de una sesión abierta en su siguiente refresco de datos. Una publicación
+nueva cambia su identificador y vuelve a abrir el aviso aun en ese acceso.
+
+La guarda respeta el mayor entre el corte normal y el excepcional. Registrar el pago
+retira el aviso actual y crea la siguiente cuota **sin heredar** el aplazamiento; su
+historial conserva la publicación anterior. Editar opciones manteniendo el vencimiento
+conserva el plazo. Cambiar el vencimiento retira el aviso excepcional anterior y vuelve
+al calendario normal; el formulario muestra la nueva fecha de corte antes de guardar.
+
+Este aviso no reactiva otras pausas de la cuenta ni cambia números o canales.
+
+### Confirmar una cuota pagada
+
 Después de comprobar el pago, usar **Registrar cuota completa pagada**, indicar su
 fecha y referencia. Quedan el actor y la auditoría; se cancelan los avisos aún no
 intentados y se crea la siguiente cuota mensual. La operación tiene UUID idempotente
@@ -95,7 +126,8 @@ consulta para reenviar mensajes.
 
 ## Instalación y activación
 
-Las migraciones `0068_cobros_clientes.sql` y `0069_cobros_servicio_manual.sql` crean tablas vacías. No asignan deudas ni fechas,
+Las migraciones `0068_cobros_clientes.sql`, `0069_cobros_servicio_manual.sql` y
+`0070_cobros_aviso_web.sql` crean tablas vacías y campos opcionales. No asignan deudas ni fechas,
 no envía recordatorios y no cambia cuentas o canales existentes. El número 0067 está
 reservado al trabajo separado de Instagram; este módulo no lo incorpora.
 
@@ -118,6 +150,8 @@ Los clientes sin perfil no quedan sujetos al cobro por desplegar el módulo.
 - `POST /api/admin/cobros/:tenantId/pago`: UUID de operación, versión, cuota, fecha y referencia.
 - `POST /api/admin/cobros/:tenantId/mensual`: UUID, versión del perfil y `enabled`.
 - `POST /api/admin/cobros/:tenantId/servicio`: UUID, versión del control manual (0 si no existe), `suspendido` y motivo interno.
+- `POST /api/admin/cobros/:tenantId/aviso-web`: UUID, versión del perfil, cuota pendiente,
+  fecha futura de corte y mensaje adicional opcional; sólo web con aplazamiento auditado.
 - `GET /api/admin/cobros/mio`: sólo cliente; el tenant sale del scope, nunca de parámetros.
 
 La auditoría usa `g_auditoria` y los reintentos `g_idempotencia`. Un trigger reclama la

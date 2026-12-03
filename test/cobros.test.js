@@ -67,6 +67,66 @@ test('validación mensual apagada no genera avisos ni llega al proveedor',async 
  t.mock.method(globalThis,'fetch',async()=>assert.fail('No llamar a Twilio con validación apagada'));
  await procesarCobros(env,NOW);assert.equal((await DB.prepare('SELECT COUNT(*) AS n FROM cobros_avisos').first()).n,0);
 });
+test('aviso web da plazo a cuota antigua: corte Madrid exacto, reintento posterior y siguiente cuota sin prórroga',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:NOW});const{api,config,env,DB}=await fixture(t);
+ const saved=await api(`cobros/${A}/configurar`,'POST',config());assert.equal(await cobroSuspendido(env,A),true);
+ const body={id:crypto.randomUUID(),version:1,ciclo_id:saved.item.ciclo.id,corte:'2026-12-04',mensaje:'Te avisamos antes de aplicar el corte.'};
+ const aviso=await api(`cobros/${A}/aviso-web`,'POST',body);
+ assert.equal(aviso.item.ciclo.vencimiento,'2026-11-25');assert.equal(aviso.item.perfil.dia,25);assert.equal(aviso.item.corte,'2026-12-04');assert.equal(aviso.item.suspendido,false);
+ assert.match(aviso.item.mensaje,/pago pendiente del 25\/11\/2026/);assert.match(aviso.item.mensaje,/hasta el 03\/12\/2026, inclusive/);assert.match(aviso.item.mensaje,/04\/12\/2026 a las 00:00 de Madrid/);
+ assert.match(aviso.item.mensaje,/Referencia del contrato de prueba/,'conserva instrucciones de pago');
+ const own=await api('cobros/mio','GET',undefined,CLIENTE);assert.equal(own.item.ciclo.aviso_web_id,body.id);assert.equal(own.item.ciclo.aviso_web_texto,body.mensaje);
+ t.mock.timers.setTime(new Date('2026-12-03T22:59:59Z').getTime());assert.equal(await cobroSuspendido(env,A),false);
+ t.mock.timers.setTime(new Date('2026-12-03T23:00:00Z').getTime());assert.equal(await cobroSuspendido(env,A),true);
+ await api(`cobros/${A}/aviso-web`,'POST',body);
+ assert.equal((await DB.prepare("SELECT COUNT(*) AS n FROM g_auditoria WHERE accion='cobros_aviso_web'").first()).n,1);
+ const paid=await api(`cobros/${A}/pago`,'POST',{id:crypto.randomUUID(),version:2,ciclo_id:saved.item.ciclo.id,fecha:'2026-12-04',referencia:'Pago verificado'});
+ assert.equal(paid.item.ciclo.vencimiento,'2026-12-25');assert.equal(paid.item.ciclo.corte_diferido,null);assert.equal(paid.item.ciclo.aviso_web_id,null);assert.equal(paid.item.mensaje,null);
+ assert.equal(await cobroSuspendido(env,A),false);assert.equal(paid.item.historial.find(c=>c.id===saved.item.ciclo.id).aviso_web_id,body.id);
+});
+test('aviso web arma el calendario y el plazo de forma atómica, no acorta plazos ni admite otra cuota',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:NOW});const{api,config,env}=await fixture(t);
+ const saved=await api(`cobros/${A}/configurar`,'POST',config({enabled:false,corte_automatico:false}));
+ const body={id:crypto.randomUUID(),version:0,ciclo_id:saved.item.ciclo.id,corte:'2026-12-05',mensaje:'Aviso excepcional'};
+ await assert.rejects(api(`cobros/${A}/aviso-web`,'POST',body),e=>e.code==='version_conflicto');
+ const unchanged=await api('cobros/mio','GET',undefined,CLIENTE);assert.equal(unchanged.item.perfil.enabled,0);assert.equal(unchanged.item.ciclo.aviso_web_id,null);
+ const ok=await api(`cobros/${A}/aviso-web`,'POST',{...body,id:crypto.randomUUID(),version:1});
+ assert.equal(ok.item.perfil.enabled,1);assert.equal(ok.item.perfil.corte_automatico,1);assert.equal(await cobroSuspendido(env,A),false);
+ const audit=JSON.parse((await env.DB.prepare("SELECT detalle FROM g_auditoria WHERE accion='cobros_aviso_web'").first()).detalle);assert.deepEqual(audit.antes,{enabled:0,corte_automatico:0});assert.deepEqual(audit.despues,{enabled:1,corte_automatico:1});
+ await assert.rejects(api(`cobros/${A}/aviso-web`,'POST',{...body,id:crypto.randomUUID(),version:2,corte:'2026-12-04'}),e=>e.code==='no_acortar_plazo');
+ await assert.rejects(api(`cobros/${B}/aviso-web`,'POST',{...body,id:crypto.randomUUID(),version:0}),e=>e.code==='cuota_pendiente_requerida');
+ await api(`cobros/${A}/servicio`,'POST',{id:crypto.randomUUID(),version:0,suspendido:true,motivo:'Manual independiente'});
+ await assert.rejects(api(`cobros/${A}/aviso-web`,'POST',{...body,id:crypto.randomUUID(),version:2}),e=>e.code==='corte_manual_activo');
+ assert.equal(await cobroSuspendido(env,A),true);
+});
+test('aviso web sólo para deuda vencida y fecha futura válida; no envía WhatsApp ni cambia sus opciones',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:NOW});const{api,config,env,DB}=await fixture(t);await approved(DB);
+ const saved=await api(`cobros/${A}/configurar`,'POST',config());
+ const body={id:crypto.randomUUID(),version:1,ciclo_id:saved.item.ciclo.id,corte:'2026-12-04',mensaje:''};
+ t.mock.method(globalThis,'fetch',async()=>assert.fail('El aviso excepcional es sólo web'));
+ for(const corte of ['2026-12-03','2026-11-30','2026-02-30'])await assert.rejects(api(`cobros/${A}/aviso-web`,'POST',{...body,id:crypto.randomUUID(),corte}),e=>e.code==='corte_futuro_requerido');
+ const result=await api(`cobros/${A}/aviso-web`,'POST',body);assert.equal(result.item.perfil.whatsapp,1);
+ await procesarCobros(env,NOW);await procesarCobros(env,new Date('2026-12-04T11:00:00Z'));assert.equal((await DB.prepare('SELECT COUNT(*) AS n FROM cobros_avisos').first()).n,0);
+ const other=await api(`cobros/${B}/configurar`,'POST',config({vencimiento:'2026-12-06'}));
+ await assert.rejects(api(`cobros/${B}/aviso-web`,'POST',{...body,id:crypto.randomUUID(),ciclo_id:other.item.ciclo.id,corte:'2026-12-11'}),e=>e.code==='cuota_vencida_requerida');
+ env.COBROS_ACTIVOS='0';await assert.rejects(api(`cobros/${A}/aviso-web`,'POST',{...body,id:crypto.randomUUID(),version:2}),e=>e.code==='cobros_inactivos');
+});
+test('cambiar configuración conserva prórroga; cambiar vencimiento retira el aviso anterior',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:NOW});const{api,config}=await fixture(t);
+ const saved=await api(`cobros/${A}/configurar`,'POST',config());
+ await api(`cobros/${A}/aviso-web`,'POST',{id:crypto.randomUUID(),version:1,ciclo_id:saved.item.ciclo.id,corte:'2026-12-04',mensaje:''});
+ const same=await api(`cobros/${A}/configurar`,'POST',config({version:2,whatsapp:false}));assert.equal(same.item.corte,'2026-12-04');assert.ok(same.item.ciclo.aviso_web_id);
+ const changed=await api(`cobros/${A}/configurar`,'POST',config({version:3,vencimiento:'2026-12-10'}));assert.equal(changed.item.ciclo.aviso_web_id,null);assert.equal(changed.item.ciclo.corte_diferido,null);assert.equal(changed.item.corte,'2026-12-15');
+});
+test('corte manual concurrente impide publicar el plazo y revierte el batch completo',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:NOW});const{api,config,env,DB}=await fixture(t);
+ const saved=await api(`cobros/${A}/configurar`,'POST',config({enabled:false,corte_automatico:false}));
+ let inject=true;env.DB={...DB,async batch(statements){if(inject){inject=false;await DB.prepare('INSERT INTO cobros_servicio(tenant_id,suspendido,motivo,version,updated_at,updated_by) VALUES(?,1,?,1,?,?)').bind(A,'Manual concurrente',NOW.toISOString(),'otro@velai.test').run();}return DB.batch(statements);}};
+ await assert.rejects(api(`cobros/${A}/aviso-web`,'POST',{id:crypto.randomUUID(),version:1,ciclo_id:saved.item.ciclo.id,corte:'2026-12-04',mensaje:''}),e=>e.code==='corte_manual_activo');
+ const p=await DB.prepare('SELECT enabled,corte_automatico,version FROM cobros_perfiles WHERE tenant_id=?').bind(A).first();assert.deepEqual(p,{enabled:0,corte_automatico:0,version:1});
+ assert.equal((await DB.prepare('SELECT aviso_web_id FROM cobros_ciclos WHERE id=?').bind(saved.item.ciclo.id).first()).aviso_web_id,null);
+ assert.equal((await DB.prepare("SELECT COUNT(*) AS n FROM g_auditoria WHERE accion='cobros_aviso_web'").first()).n,0);assert.equal(await cobroSuspendido(env,A),true);
+});
 test('calendario Madrid, años bisiestos, mes corto y cinco días exactos',()=>{
  assert.equal(fechaCobro(new Date('2026-12-02T23:30:00Z')),'2026-12-03');
  assert.equal(siguienteVencimiento('2028-01-31',31),'2028-02-29');

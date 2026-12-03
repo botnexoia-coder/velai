@@ -17,9 +17,13 @@ export function siguienteVencimiento(fecha, dia) {
   const last = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth()+2, 0)).getUTCDate();
   return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth()+1, Math.min(dia,last),12)).toISOString().slice(0,10);
 }
+export function fechaCorteCobro(ciclo) {
+  const normal=sumarDias(ciclo.vencimiento,COBROS_GRACIA);
+  return ciclo.corte_diferido && ciclo.corte_diferido>normal ? ciclo.corte_diferido : normal;
+}
 export function estadoCobro(perfil, ciclo, hoy = fechaCobro(), activo = true) {
   if (!perfil?.enabled || !ciclo || ciclo.pagado_en) return { estado:'sin_gestion', corte:null, suspendido:false, fase:null };
-  const corte = sumarDias(ciclo.vencimiento,COBROS_GRACIA);
+  const corte = fechaCorteCobro(ciclo);
   const suspendido = activo && Boolean(perfil.corte_automatico) && hoy >= corte;
   const fase = hoy >= corte ? 'corte' : hoy > ciclo.vencimiento ? 'vencido' : hoy === ciclo.vencimiento ? 'vence_hoy' : hoy >= sumarDias(ciclo.vencimiento,-perfil.antelacion) ? 'previo' : null;
   return { estado:suspendido?'suspendido':hoy>ciclo.vencimiento?'vencido':fase?'proximo':'al_dia', corte, suspendido, fase };
@@ -28,12 +32,12 @@ export function estadoCobro(perfil, ciclo, hoy = fechaCobro(), activo = true) {
 // Con la automatización activada, un fallo de D1 se propaga, no permite consumo.
 export async function cobroSuspendido(env, tenantId) {
   if (!cobrosActivos(env) || !tenantId) return false;
-  const row = await env.DB.prepare(`SELECT s.suspendido,p.enabled,p.corte_automatico,c.vencimiento FROM tenants t
+  const row = await env.DB.prepare(`SELECT s.suspendido,p.enabled,p.corte_automatico,c.vencimiento,c.corte_diferido FROM tenants t
     LEFT JOIN cobros_servicio s ON s.tenant_id=t.id
     LEFT JOIN cobros_perfiles p ON p.tenant_id=t.id
     LEFT JOIN cobros_ciclos c ON c.tenant_id=t.id AND c.pagado_en IS NULL
     WHERE t.id=?`).bind(tenantId).first();
-  return Boolean(row?.suspendido || (row?.enabled && row.corte_automatico && row.vencimiento && fechaCobro() >= sumarDias(row.vencimiento,COBROS_GRACIA)));
+  return Boolean(row?.suspendido || (row?.enabled && row.corte_automatico && row.vencimiento && fechaCobro() >= fechaCorteCobro(row)));
 }
 export function destinosCobro(value) {
   return [...new Set(String(value||'').split(',').map(v=>v.trim()).filter(v=>/^whatsapp:\+[1-9]\d{6,14}$/.test(v)))].slice(0,10);
@@ -42,6 +46,12 @@ const fechaTexto = f => f.split('-').reverse().join('/');
 export function avisoCobro(perfil, ciclo, nombre, hoy = fechaCobro(), activo = true) {
   const e = estadoCobro(perfil,ciclo,hoy,activo);
   const importe = ciclo.importe == null ? '' : ` (${new Intl.NumberFormat('es-ES',{style:'currency',currency:ciclo.moneda}).format(ciclo.importe/100)})`;
+  if(ciclo.aviso_web_id){
+    const plazo=e.suspendido?`El servicio está suspendido desde el ${fechaTexto(e.corte)} a las 00:00 de Madrid por falta de pago.`
+      :perfil.corte_automatico&&activo?`Mantendremos el servicio hasta el ${fechaTexto(sumarDias(e.corte,-1))}, inclusive. Si no se registra el pago, se cortará el ${fechaTexto(e.corte)} a las 00:00 de Madrid.`
+      :'La suspensión automática está pausada.';
+    return `Tienes un pago pendiente del ${fechaTexto(ciclo.vencimiento)}${importe}. ${plazo}${perfil.instrucciones?` ${perfil.instrucciones}`:''}${ciclo.aviso_web_texto?` ${ciclo.aviso_web_texto}`:''} Si ya pagaste, contacta con Velai para que verifiquemos el pago.`;
+  }
   const inicio = e.fase==='previo' ? 'Recordatorio de pago' : e.fase==='vence_hoy' ? 'Tu cuota vence hoy' : 'Tu cuota sigue pendiente';
   const suspension = e.suspendido ? `El servicio está suspendido desde el ${fechaTexto(e.corte)} por falta de pago.`
     : perfil.corte_automatico && activo ? `Si no se registra el pago, el servicio se suspenderá el ${fechaTexto(e.corte)}, cinco días después del vencimiento.`
@@ -102,7 +112,9 @@ export async function procesarCobros(env, now = new Date()) {
   let emisor, procesados=0;
   for (const row of rows) {
     const {fase} = estadoCobro(row,row,hoy);
-    if (!fase || !row.whatsapp) continue;
+    // Esta cuota usa un aviso excepcional sólo web; no reutilizar una plantilla
+    // de WhatsApp que promete el calendario normal de cinco días.
+    if (!fase || !row.whatsapp || row.aviso_web_id) continue;
     const variables=variablesAvisoCobro(row,row,row.name,hoy);
     const mensaje=COBRO_TEMPLATE_BODY.replace(/\{\{(\d+)\}\}/g,(_,n)=>variables[n]);
     const destinos = destinosCobro(row.team_whatsapp);

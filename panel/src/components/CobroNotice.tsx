@@ -9,7 +9,7 @@ const estados:Record<string,string>={sin_gestion:'Validación mensual apagada',a
 function useMiCobro(enabled:boolean,tenantId:string|null|undefined){return useQuery({queryKey:['mi-cobro',tenantId],queryFn:()=>api<{item:Cobro}>('/api/admin/cobros/mio'),enabled,refetchInterval:60000,retry:false});}
 export function ClientBillingNotice({enabled,tenantId}:{enabled:boolean;tenantId:string|null|undefined}){const q=useMiCobro(enabled,tenantId);return enabled&&q.data?.item?.mensaje?<AvisoCobro item={q.data.item}/>:null;}
 export function AvisoCobro({item,preview=false,onDismiss}:{item:Cobro;preview?:boolean;onDismiss?:()=>void}){
- const key=`velai-cobro:${item.tenant_id}:${item.ciclo?.id}:${item.ciclo?.vencimiento}:${item.estado}:${item.fase}:${item.suspension_origen}`;
+ const key=`velai-cobro:${item.tenant_id}:${item.ciclo?.id}:${item.ciclo?.vencimiento}:${item.estado}:${item.fase}:${item.suspension_origen}:${item.ciclo?.aviso_web_id}`;
  const [visto,setVisto]=useState<string|null>(null),[forzar,setForzar]=useState(false),ref=useRef<HTMLDialogElement>(null);
  // El acuse vive sólo en este acceso. Recargar o volver a iniciar sesión avisa de nuevo;
  // cambiar de sección o refrescar los datos no vuelve a interrumpir la navegación.
