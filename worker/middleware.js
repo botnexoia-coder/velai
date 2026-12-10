@@ -19,6 +19,7 @@
 import { MODULOS, modulosDe, esPlan } from './planes.js';
 import { templateKind } from './plantillas.js';
 import { HttpError, clean, rateLimited, sendTelegramText, escapeHtml, decodeBase64Url } from './app.js';
+import { panelTermsAcceptance } from './panel-terms.js';
 
 // Sin fallback silencioso: si ADMIN_ORIGIN falta o es inválida, las rutas de admin
 // fallan con 503 explícito — pero las rutas públicas del router no deben verse afectadas,
@@ -174,6 +175,8 @@ export function assertOwnTenant(scope, tenantId) {
 // exigir que cada ruta abierta tenga su caso en el barrido adversario. Mantén el
 // formato de cada línea: `if (path === '...') ...` o `if (/regex/.test(path) ...`.
 export function clienteAllowed(path, method) {
+  if (path === '/api/admin/terms' && method === 'GET') return true;
+  if (path === '/api/admin/terms/accept' && method === 'POST') return true;
   if (path === '/api/admin/notificaciones' && method === 'GET') return true;
   if (path === '/api/admin/notificaciones/leidas' && method === 'POST') return true;
   if (path === '/api/admin/cobros/mio' && method === 'GET') return true;
@@ -249,6 +252,30 @@ export function clienteAllowed(path, method) {
   if (/^\/api\/admin\/leads\/[0-9a-f-]+$/i.test(path) && (method === 'GET' || method === 'PATCH')) return true;
   if (/^\/api\/admin\/leads\/[0-9a-f-]+\/notes$/i.test(path) && method === 'POST') return true;
   return false;
+}
+
+// La interfaz no es la barrera: hasta aceptar la versión vigente, la API solo deja
+// consultar la identidad, leer el documento y registrar la aceptación. Así una
+// llamada manual no puede saltarse el paso obligatorio. En la vista previa móvil no
+// existe una cuenta real ni se escriben datos, por lo que la puerta no aplica.
+export async function panelTermsGate(c, next) {
+  if (c.env.MOBILE_PREVIEW_READ_ONLY) return next();
+  const path = c.req.path, method = c.req.method;
+  if ((path === '/api/admin/me' && method === 'GET')
+    || (path === '/api/admin/terms' && method === 'GET')
+    || (path === '/api/admin/terms/accept' && method === 'POST')) return next();
+  const scope = c.get('scope');
+  // Las llamadas directas de tests inyectan este valor; producción consulta D1.
+  if (scope?.termsAccepted === true) return next();
+  if (scope?.termsAccepted === false) throw new HttpError(428, 'terms_acceptance_required');
+  try {
+    const status = await panelTermsAcceptance(c.env, scope?.email);
+    if (!status.accepted) throw new HttpError(428, 'terms_acceptance_required');
+  } catch (error) {
+    if (error instanceof HttpError) throw error;
+    throw new HttpError(503, 'terms_storage_unavailable');
+  }
+  await next();
 }
 
 // Con la política de Access en OTP-para-cualquier-correo (SPEC-USUARIOS §B.1), el 403

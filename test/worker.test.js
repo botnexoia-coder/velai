@@ -7,8 +7,43 @@ import { esSocio } from '../worker/middleware.js';
 import { NAYA_TENANT_ID, normalizeEventCode, nayaConversationFacts, nayaFollowupPending, nayaSafeBookingReply } from '../worker/event-codes.js';
 import { encryptSecret, decryptSecret } from '../worker/crypto.js';
 import { deploymentDecision, deploymentScope, deploymentScopeForPush } from '../scripts/deploy-scope.mjs';
+import { createHash } from 'node:crypto';
+import { PANEL_TERMS_SHA256, PANEL_TERMS_VERSION, panelTermsCanonical } from '../worker/panel-terms.js';
 
 const TEST_KEK = btoa(String.fromCharCode(...new Uint8Array(32).map((_, i) => i + 1)));
+
+test('panel terms: canonical digest, mandatory API gate and versioned acceptance', async (t) => {
+  assert.equal(createHash('sha256').update(panelTermsCanonical()).digest('hex'), PANEL_TERMS_SHA256,
+    'changing the document requires a new version and digest');
+  const DB = await sqliteD1(); t.after(() => DB.close());
+  const env = { DB, ADMIN_EMAILS: 'admin@velai.test' };
+  const ctx = { waitUntil() {} };
+  const scope = { role: 'velai', tenantId: null, email: 'admin@velai.test', termsAccepted: null };
+  const call = (path, method = 'GET', body) => {
+    const url = new URL(`https://admin.test/api/admin/${path}`);
+    const request = new Request(url, { method, ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }) });
+    return testing.adminRouter(request, env, ctx, url.pathname, url, {}, scope);
+  };
+
+  const meBefore = await (await call('me')).json();
+  assert.deepEqual(meBefore.terms, { version: PANEL_TERMS_VERSION, documentSha256: PANEL_TERMS_SHA256, accepted: false, acceptedAt: null, storageAvailable: true });
+  await assert.rejects(call('stats'), (error) => error.status === 428 && error.code === 'terms_acceptance_required');
+  const terms = await (await call('terms')).json();
+  assert.equal(terms.document.version, PANEL_TERMS_VERSION);
+  assert.equal(terms.document.documentSha256, PANEL_TERMS_SHA256);
+  assert.equal(terms.acceptance.accepted, false);
+  await assert.rejects(call('terms/accept', 'POST', { version: 'old', documentSha256: PANEL_TERMS_SHA256 }),
+    (error) => error.status === 409 && error.code === 'terms_version_changed');
+
+  const accepted = await (await call('terms/accept', 'POST', { version: PANEL_TERMS_VERSION, documentSha256: PANEL_TERMS_SHA256 })).json();
+  assert.equal(accepted.ok, true);
+  assert.match(accepted.acceptedAt, /^\d{4}-\d{2}-\d{2}T/);
+  const meAfter = await (await call('me')).json();
+  assert.equal(meAfter.terms.accepted, true);
+  assert.equal(meAfter.terms.acceptedAt, accepted.acceptedAt);
+  const row = await DB.prepare('SELECT email,version,document_sha256,role_at_acceptance,tenant_id_at_acceptance FROM panel_terms_acceptances').first();
+  assert.deepEqual(row, { email: 'admin@velai.test', version: PANEL_TERMS_VERSION, document_sha256: PANEL_TERMS_SHA256, role_at_acceptance: 'velai', tenant_id_at_acceptance: null });
+});
 
 test('event codes: only customer answers attribute codes, with legacy alias and unknown pending', () => {
   assert.equal(normalizeEventCode(' ca ver ni cola '), 'CAVERNICOLA');

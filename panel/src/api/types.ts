@@ -23,6 +23,30 @@ export interface TenantPlanResponse {
 
 export type Role = 'velai' | 'cliente';
 export interface WorkspaceOption { id: string; label: string }
+export interface PanelTermsStatus {
+  version: string;
+  documentSha256: string;
+  accepted: boolean;
+  acceptedAt: string | null;
+  storageAvailable: boolean;
+}
+export interface PanelTermsSection { title: string; paragraphs: string[] }
+export interface PanelTermsDocument {
+  version: string;
+  documentSha256: string;
+  updatedAt: string;
+  title: string;
+  introduction: string;
+  sections: PanelTermsSection[];
+  links: { serviceTerms: string; privacy: string; contact: string };
+}
+export interface PanelTermsResponse { document: PanelTermsDocument; acceptance: PanelTermsStatus }
+export interface PanelTermsAcceptResponse {
+  ok: true;
+  version: string;
+  documentSha256: string;
+  acceptedAt: string;
+}
 
 /** GET /api/admin/me */
 export interface Me {
@@ -42,6 +66,8 @@ export interface Me {
   /** Ausentes en workers anteriores: las áreas contratables quedan cerradas. */
   plan?: Plan | null;
   modulos?: Modulo[];
+  /** Ausente durante un despliegue escalonado con un worker anterior. */
+  terms?: PanelTermsStatus;
 }
 
 export type EventReservationStatus = 'pending' | 'confirmed' | 'cancelled';

@@ -264,7 +264,7 @@ export function Shell() {
         <button type="button" ref={moreButton} aria-expanded={mobileMenu} aria-controls="panel-navigation" onClick={() => setMobileMenu(v => !v)}><IcoSliders /><span>Más</span></button>
       </nav> : null}
       <div className="foot">
-        Panel de <b>Velai</b> · {new Date().getFullYear()} · Todos los derechos reservados
+        Panel de <b>Velai</b> · {new Date().getFullYear()} · Todos los derechos reservados · <NavLink to="/terminos-panel">Términos del panel</NavLink>
         {/* La versión resuelve el «¿estoy viendo el panel nuevo o el viejo?» de un vistazo:
             el v1 no firma el pie, y entre deploys del v2 cambia el commit aunque nadie
             haya subido la semántica. */}

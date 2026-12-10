@@ -7,7 +7,7 @@ import { previewTarget, readOnlyEnv } from './mobile-preview.js';
 import {
   adminOrigin, adminHost, adminCorsGuard, adminIdentity, envAdmins, resolveScope,
   recordAuthFailure, scopeClause, assertOwnTenant, clienteAllowed,
-  mwAdminHost, mwAdminCors, mwAdminIdentity, mwResolveScope, workspaceGate, clienteGate, moduloGate,
+  mwAdminHost, mwAdminCors, mwAdminIdentity, mwResolveScope, panelTermsGate, workspaceGate, clienteGate, moduloGate,
 } from './middleware.js';
 import { publico } from './routes/publico.js';
 import { reserva } from './routes/reserva.js';
@@ -4806,10 +4806,11 @@ function buildAdminApp() {
     // Inyección de scope/config para las llamadas directas de los tests
     // (testing.adminRouter): producción nunca tiene entrada en el WeakMap.
     const inj = COMPAT_INJECT.get(c.req.raw);
-    if (inj) { c.set('scope', inj.scope); c.set('config', inj.config); }
+    if (inj) { c.set('scope', { termsAccepted: true, ...inj.scope }); c.set('config', inj.config); }
     await next();
   });
   // La lista blanca del rol cliente, ANTES de cualquier handler (403 sin tocar datos).
+  admin.use('/api/admin/*', panelTermsGate);
   admin.use('/api/admin/*', workspaceGate);
   admin.use('/api/admin/*', clienteGate);
   admin.use('/api/admin/*', moduloGate);

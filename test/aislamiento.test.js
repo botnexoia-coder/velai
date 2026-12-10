@@ -165,6 +165,8 @@ function makeEnv(db) {
 // ── Catálogo de casos: uno por ruta de clienteAllowed ────────────────────────
 // `t` es el tenant que va en la URL — el barrido lo sustituye por A y por B.
 const CASOS = [
+  { key: '/api/admin/terms', m: 'GET', path: () => '/api/admin/terms' },
+  { key: '/api/admin/terms/accept', m: 'POST', path: () => '/api/admin/terms/accept', body: { version: '2026-12-10-v1', documentSha256: 'db68a54c1fb6cde48e5f0a2dab32428f980874895db9c3cca77c35c747f0107c' } },
   { key: 'editorial$', m: ['GET', 'POST'], path: (t) => `/api/admin/tenants/${t}/editorial` },
   { key: 'editorial\\/[0-9a-f-]+$', m: ['PATCH', 'DELETE'], path: (t) => `/api/admin/tenants/${t}/editorial/00000000-0000-4000-8000-000000000003`, body: { version: 1, titulo: 'test' } },
   { key: 'media$', m: ['GET', 'POST'], path: (t) => `/api/admin/tenants/${t}/media` },

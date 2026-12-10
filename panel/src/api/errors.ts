@@ -4,6 +4,9 @@
 // enseña tal cual, que es mejor que esconderlo.
 
 export const TERRS: Record<string, string> = {
+  terms_acceptance_required: 'Lee y acepta las condiciones vigentes para continuar.',
+  terms_version_changed: 'Las condiciones se actualizaron mientras las leías. Recarga y revisa la nueva versión.',
+  terms_storage_unavailable: 'No se puede registrar la aceptación ahora mismo. Reintenta en unos minutos.',
   titulo_invalido: 'Escribe un título de hasta 160 caracteres.',
   detalle_invalido: 'Los detalles deben tener como máximo 4.000 caracteres.',
   fecha_invalida: 'Selecciona una fecha válida.',

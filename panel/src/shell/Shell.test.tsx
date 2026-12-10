@@ -131,11 +131,11 @@ describe('shell y navegación por rol', () => {
   });
 });
 
-it('el pie firma la versión desplegada — es lo que distingue un deploy de otro a ojo', () => {
+it('el pie firma la versión desplegada — es lo que distingue un deploy de otro a ojo', async () => {
   renderApp(meVelai);
   // vX.Y.Z · commit: la semántica la sube una persona; el commit cambia solo en cada
   // deploy. Si esto desaparece del pie, volvemos al «¿estoy viendo el nuevo o el viejo?».
-  expect(document.querySelector('.foot-ver')?.textContent).toMatch(/^v\d+\.\d+\.\d+ · \S+$/);
+  await waitFor(() => expect(document.querySelector('.foot-ver')?.textContent).toMatch(/^v\d+\.\d+\.\d+ · \S+$/));
 });
 
 it('cuando Access caduca, el marco avisa una vez y ofrece entrar sin perder el borrador', async () => {

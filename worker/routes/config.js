@@ -6,12 +6,25 @@ import { Hono } from 'hono';
 import { partesAdmin, envAdmins, envSocios, esSocio, PERMISOS, espaciosVelai } from '../middleware.js';
 import { verifyCfToken } from '../cloudflare.js';
 import {
+  PANEL_TERMS, PANEL_TERMS_SHA256, PANEL_TERMS_VERSION, panelTermsAcceptance,
+} from '../panel-terms.js';
+import {
   HttpError, json, NO_STORE, clean, readJson, getSetting, setSetting,
   cloudflareUsage, aiCost, fillSeries, syncAdminGate, telegramWebhookInfo,
   sendTelegramText, escapeHtml, UUID_RE, PANEL_EMAIL_RE, CONV_TRACKING_SINCE,
 } from '../app.js';
 
 export const configuracion = new Hono();
+
+async function termsStatus(env, scope) {
+  const base = { version: PANEL_TERMS_VERSION, documentSha256: PANEL_TERMS_SHA256 };
+  if (env.MOBILE_PREVIEW_READ_ONLY) return { ...base, accepted: true, acceptedAt: null, storageAvailable: true };
+  try {
+    return { ...base, ...(await panelTermsAcceptance(env, scope.email)), storageAvailable: true };
+  } catch (_) {
+    return { ...base, accepted: false, acceptedAt: null, storageAvailable: false };
+  }
+}
 
 configuracion.get('/api/admin/me', async (c) => {
   const { env, scope } = partesAdmin(c);
@@ -36,7 +49,38 @@ configuracion.get('/api/admin/me', async (c) => {
   if (workspace.canSwitch) {
     try { workspace.options = await espaciosVelai(env); } catch (_) { workspace.options = [{ id: 'velai', label: 'Velai · Admin' }]; }
   }
-  return json({ email: scope.email || null, workspace, tenantSlug, editorialEditable, role: scope.role, socio: esSocio(env, scope), tenantName, tenantLogo, tenantId: scope.tenantId, plan: scope.plan ?? null, modulos: scope.modulos ?? [] }, 200, NO_STORE);
+  return json({ email: scope.email || null, workspace, tenantSlug, editorialEditable, role: scope.role, socio: esSocio(env, scope), tenantName, tenantLogo, tenantId: scope.tenantId, plan: scope.plan ?? null, modulos: scope.modulos ?? [], terms: await termsStatus(env, scope) }, 200, NO_STORE);
+});
+
+configuracion.get('/api/admin/terms', async (c) => {
+  const { env, scope } = partesAdmin(c);
+  return json({ document: PANEL_TERMS, acceptance: await termsStatus(env, scope) }, 200, NO_STORE);
+});
+
+configuracion.post('/api/admin/terms/accept', async (c) => {
+  const { env, scope, request } = partesAdmin(c);
+  if (env.MOBILE_PREVIEW_READ_ONLY) throw new HttpError(405, 'mobile_preview_read_only');
+  const body = await readJson(request, 2000);
+  if (body.version !== PANEL_TERMS_VERSION || body.documentSha256 !== PANEL_TERMS_SHA256) {
+    throw new HttpError(409, 'terms_version_changed');
+  }
+  const email = String(scope.email || '').trim().toLowerCase();
+  if (!PANEL_EMAIL_RE.test(email)) throw new HttpError(403, 'not_authorized');
+  const acceptedAt = new Date().toISOString();
+  try {
+    await env.DB.prepare(`INSERT INTO panel_terms_acceptances
+      (email, version, document_sha256, accepted_at, role_at_acceptance, tenant_id_at_acceptance)
+      VALUES (?,?,?,?,?,?)
+      ON CONFLICT(email, version) DO UPDATE SET
+        document_sha256=excluded.document_sha256,
+        accepted_at=excluded.accepted_at,
+        role_at_acceptance=excluded.role_at_acceptance,
+        tenant_id_at_acceptance=excluded.tenant_id_at_acceptance`)
+      .bind(email, PANEL_TERMS_VERSION, PANEL_TERMS_SHA256, acceptedAt, scope.role, scope.tenantId || null).run();
+  } catch (_) {
+    throw new HttpError(503, 'terms_storage_unavailable');
+  }
+  return json({ ok: true, version: PANEL_TERMS_VERSION, documentSha256: PANEL_TERMS_SHA256, acceptedAt }, 200, NO_STORE);
 });
 
 configuracion.get('/api/admin/stats', async (c) => {

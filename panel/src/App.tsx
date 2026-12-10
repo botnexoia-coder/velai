@@ -17,6 +17,7 @@ import { Eventos } from './views/Eventos';
 import { Clientes } from './views/Clientes';
 import { TipHost } from './components/Tip';
 import { ConfirmarHost } from './components/Confirmar';
+import { PanelTerms } from './views/PanelTerms';
 
 const Finanzas = lazy(() => import('./views/Finanzas').then((m) => ({ default: m.Finanzas })));
 const Cobros = lazy(() => import('./views/Cobros').then(m=>({default:m.Cobros})));
@@ -29,6 +30,9 @@ const Vehiculos = lazy(() => import('./views/gestion/Vehiculos').then(m=>({defau
 const Conductores = lazy(() => import('./views/gestion/Conductores').then(m=>({default:m.Conductores})));
 
 export function App() {
+  const { data: me, isPending } = useMe();
+  if (isPending) return <main className="terms-gate"><p role="status">Comprobando tu acceso…</p></main>;
+  if (me?.terms && !me.terms.accepted) return <PanelTerms required />;
   return (
     <>
       <Routes>
@@ -52,6 +56,7 @@ export function App() {
           <Route path="/canales" element={<Canales />} />
           <Route path="/plantillas" element={<Plantillas />} />
           <Route path="/configuracion" element={<Configuracion />} />
+          <Route path="/terminos-panel" element={<PanelTerms />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Route>
       </Routes>

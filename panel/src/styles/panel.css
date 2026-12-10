@@ -37,6 +37,23 @@ body.dark main,body.dark dialog,body.dark #toasts{color-scheme:dark;--ink:255,24
    visible y su franja de abajo queda fuera de pantalla. dvh es lo visible de verdad; el
    100vh de delante es el respaldo para navegadores sin dvh, que descartan la segunda. */
 body{margin:0;min-height:100vh;min-height:100dvh;background:var(--bg);color:var(--white);font:14px/1.5 var(--font-b)}
+
+/* Condiciones del panel: documento legible, imprimible y con aceptación bloqueante. */
+.terms-gate,.terms-page{width:100%;min-height:100vh;min-height:100dvh;padding:clamp(20px,4vw,56px);background:#f3eee9;color:#271e19;overflow:auto}
+.terms-page{min-width:0}
+.terms-sheet{width:min(900px,100%);margin:0 auto;background:#fffdfb;border:1px solid rgba(39,30,25,.14);border-radius:20px;box-shadow:0 24px 70px rgba(39,30,25,.12);padding:clamp(24px,5vw,64px)}
+.terms-head{display:flex;align-items:flex-start;justify-content:space-between;gap:24px;padding-bottom:24px;border-bottom:1px solid rgba(39,30,25,.12)}
+.terms-head h1{max-width:680px;margin:6px 0 8px;font:900 clamp(28px,4vw,46px)/1.04 var(--font-d);color:#271e19}
+.terms-head p,.terms-actions small{color:rgba(39,30,25,.68)}
+.terms-brand{font-size:11px;font-weight:700;letter-spacing:.14em;color:#b84e08}
+.terms-required,.terms-error{display:flex;flex-direction:column;gap:4px;margin:24px 0;padding:16px 18px;border-left:4px solid #ff6b1a;background:#fff3eb;border-radius:4px 12px 12px 4px}
+.terms-error{width:min(620px,100%);margin:auto}.terms-error .btn{align-self:flex-start;margin-top:8px}
+.terms-accepted{display:inline-block;margin:24px 0 0;padding:8px 12px;border-radius:999px;background:#e8f5ef;color:#116f4f;font-weight:700}
+.terms-copy{font-size:15px;line-height:1.75}.terms-intro{font-size:17px}.terms-copy section{margin-top:30px}.terms-copy h2{margin:0 0 8px;font:900 20px/1.2 var(--font-d);color:#271e19}.terms-copy p{margin:8px 0;color:#3a302a}.terms-copy a,.foot a{color:#b84e08;text-decoration-thickness:1px;text-underline-offset:3px}
+.terms-actions{position:sticky;bottom:-1px;display:grid;gap:14px;margin:36px -18px -18px;padding:22px 18px 18px;background:rgba(255,253,251,.97);border-top:1px solid rgba(39,30,25,.14);backdrop-filter:blur(8px)}
+.terms-actions>.btn{justify-self:start}.terms-actions [role=alert]{margin:0;color:#a52e2e}.terms-check{display:flex;align-items:flex-start;gap:12px;font-weight:600;cursor:pointer}.terms-check input{width:20px;height:20px;flex:none;margin-top:1px;accent-color:#ff6b1a}.terms-print{white-space:nowrap}
+@media(max-width:640px){.terms-gate,.terms-page{padding:0}.terms-sheet{border:0;border-radius:0;padding:24px 20px;box-shadow:none}.terms-head{display:block}.terms-print{margin-top:16px}.terms-actions{margin-left:-8px;margin-right:-8px}}
+@media print{.terms-gate,.terms-page{display:block;padding:0;background:#fff}.terms-sheet{width:100%;border:0;box-shadow:none;padding:0}.terms-print,.terms-required,.terms-actions{display:none!important}.terms-copy{font-size:11pt}.terms-copy section{break-inside:avoid}.terms-head h1{font-size:28pt}}
 /* La app de React vive en #root: hereda el papel del <body> flex del panel v1. */
 #root{display:flex;min-height:100vh;min-height:100dvh}
 main::before{content:'';position:absolute;inset:0;pointer-events:none;background:linear-gradient(rgba(var(--ink),.04) 1px,transparent 1px),linear-gradient(90deg,rgba(var(--ink),.04) 1px,transparent 1px);background-size:64px 64px;-webkit-mask-image:radial-gradient(ellipse 80% 60% at 50% 0%,#000 40%,transparent 100%);mask-image:radial-gradient(ellipse 80% 60% at 50% 0%,#000 40%,transparent 100%)}

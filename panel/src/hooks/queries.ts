@@ -38,6 +38,8 @@ import type {
   LogoUploadResponse,
   PortraitUploadResponse,
   Me,
+  PanelTermsAcceptResponse,
+  PanelTermsResponse,
   OkResponse,
   PreviewResponse,
   ProfileApplyResponse,
@@ -71,6 +73,28 @@ export function useMe() {
     queryFn: () => api<Me>('/api/admin/me'),
     staleTime: 30_000,
     refetchInterval: 30_000,
+  });
+}
+
+export function usePanelTerms() {
+  return useQuery({
+    queryKey: ['panel-terms'],
+    queryFn: () => api<PanelTermsResponse>('/api/admin/terms'),
+    staleTime: Infinity,
+  });
+}
+
+export function useAcceptPanelTerms() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({ version, documentSha256 }: { version: string; documentSha256: string }) =>
+      apiPost<PanelTermsAcceptResponse>('/api/admin/terms/accept', { version, documentSha256 }),
+    onSuccess: async () => {
+      await Promise.all([
+        client.invalidateQueries({ queryKey: ['me'] }),
+        client.invalidateQueries({ queryKey: ['panel-terms'] }),
+      ]);
+    },
   });
 }
 
