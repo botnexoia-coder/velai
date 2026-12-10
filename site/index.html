@@ -1648,9 +1648,9 @@
       </article>
       <article class="assistant-person" data-assistant="faby">
         <button class="assistant-portrait" type="button" role="tab" aria-selected="false" aria-controls="assistantDetail" aria-label="Conocer a Faby">
-          <img src="/assets/assistants/faby.jpg?v=20260918" alt="Faby, asistente de GOgestión" width="256" height="256" loading="lazy" decoding="async">
+          <img src="/assets/assistants/faby.jpg?v=20260918" alt="Faby, asistente de gestión administrativa de Velai" width="256" height="256" loading="lazy" decoding="async">
         </button>
-        <div class="assistant-meta"><button class="assistant-select" type="button">FABY</button><span class="assistant-role">Gestoría</span><a class="assistant-page-link" href="https://gogestion.es/es" target="_blank" rel="noopener noreferrer">Abrir página</a></div>
+        <div class="assistant-meta"><button class="assistant-select" type="button">FABY</button><span class="assistant-role">Gestión</span><a class="assistant-page-link" href="#contacto">Solicitar demo</a></div>
       </article>
       <article class="assistant-person" data-assistant="digo">
         <button class="assistant-portrait" type="button" role="tab" aria-selected="false" aria-controls="assistantDetail" aria-label="Conocer a Digo">
@@ -2386,11 +2386,11 @@
       url:'https://myxucostura.com/'
     },
     faby: {
-      name:'FABY', brand:'GOGESTIÓN', role:{es:'Gestoría',en:'Advisory'},
-      kicker:{es:'Asistente de gestoría · GOgestión',en:'Advisory assistant · GOgestión'},
-      copy:{es:'Aclara el punto de partida de cada trámite, recopila la necesidad y conduce al cliente hacia el servicio correcto.',en:'Clarifies the starting point of each procedure, captures the need, and guides the client to the right service.'},
-      outcome:{es:'Trámite orientado',en:'Procedure guided'}, primary:{es:'Visitar a Faby',en:'Visit Faby'}, secondary:{es:'Abrir su página',en:'Open her page'},
-      url:'https://gogestion.es/es'
+      name:'FABY', brand:'GESTIÓN ADMINISTRATIVA', role:{es:'Gestión',en:'Administration'},
+      kicker:{es:'Asistente de gestión · Velai',en:'Administration assistant · Velai'},
+      copy:{es:'Aclara el punto de partida de cada trámite, recopila la necesidad y conduce a cada persona hacia el servicio adecuado.',en:'Clarifies the starting point of each procedure, captures the need, and guides each person to the right service.'},
+      outcome:{es:'Trámite orientado',en:'Procedure guided'}, primary:{es:'Quiero una asistente así',en:'I want an assistant like this'}, secondary:{es:'Solicitar demo',en:'Request a demo'},
+      url:'#contacto', action:'chat'
     },
     digo: {
       name:'DIGO', brand:'QUIERODIGI', role:{es:'Telecom',en:'Telecom'},
@@ -2415,7 +2415,7 @@
       var role = person.querySelector('.assistant-role');
       if (role && data) role.textContent = data.role[lang];
       var page = person.querySelector('.assistant-page-link');
-      if (page) page.textContent = key === 'vai' ? (lang === 'en' ? 'View story' : 'Ver historia') : (lang === 'en' ? 'Open page' : 'Abrir página');
+      if (page) page.textContent = key === 'vai' ? (lang === 'en' ? 'View story' : 'Ver historia') : key === 'faby' ? (lang === 'en' ? 'Request demo' : 'Solicitar demo') : (lang === 'en' ? 'Open page' : 'Abrir página');
     });
     var kicker = document.getElementById('assistantKicker');
     var name = document.getElementById('assistantName');
