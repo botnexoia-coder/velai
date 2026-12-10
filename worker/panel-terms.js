@@ -95,8 +95,14 @@ export function panelTermsCanonical() {
 }
 
 export async function panelTermsAcceptance(env, email) {
-  const row = await env.DB.prepare(`SELECT accepted_at FROM panel_terms_acceptances
-    WHERE lower(email)=? AND version=? AND document_sha256=?`)
-    .bind(String(email || '').toLowerCase(), PANEL_TERMS_VERSION, PANEL_TERMS_SHA256).first();
-  return { accepted: Boolean(row), acceptedAt: row?.accepted_at || null };
+  const row = await env.DB.prepare(`SELECT version, document_sha256, accepted_at
+    FROM panel_terms_acceptances WHERE lower(email)=?
+    ORDER BY accepted_at DESC LIMIT 1`)
+    .bind(String(email || '').toLowerCase()).first();
+  const accepted = row?.version === PANEL_TERMS_VERSION && row?.document_sha256 === PANEL_TERMS_SHA256;
+  return {
+    accepted,
+    acceptedAt: accepted ? row.accepted_at : null,
+    previouslyAcceptedVersion: !accepted && row?.version ? row.version : null,
+  };
 }

@@ -18,11 +18,11 @@ export const configuracion = new Hono();
 
 async function termsStatus(env, scope) {
   const base = { version: PANEL_TERMS_VERSION, documentSha256: PANEL_TERMS_SHA256 };
-  if (env.MOBILE_PREVIEW_READ_ONLY) return { ...base, accepted: true, acceptedAt: null, storageAvailable: true };
+  if (env.MOBILE_PREVIEW_READ_ONLY) return { ...base, accepted: true, acceptedAt: null, previouslyAcceptedVersion: null, storageAvailable: true };
   try {
     return { ...base, ...(await panelTermsAcceptance(env, scope.email)), storageAvailable: true };
   } catch (_) {
-    return { ...base, accepted: false, acceptedAt: null, storageAvailable: false };
+    return { ...base, accepted: false, acceptedAt: null, previouslyAcceptedVersion: null, storageAvailable: false };
   }
 }
 

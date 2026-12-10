@@ -28,6 +28,7 @@ export interface PanelTermsStatus {
   documentSha256: string;
   accepted: boolean;
   acceptedAt: string | null;
+  previouslyAcceptedVersion: string | null;
   storageAvailable: boolean;
 }
 export interface PanelTermsSection { title: string; paragraphs: string[] }

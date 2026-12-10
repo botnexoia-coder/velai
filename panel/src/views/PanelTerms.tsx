@@ -29,7 +29,12 @@ export function PanelTerms({ required = false }: { required?: boolean }) {
           <button className="btn alt terms-print" type="button" onClick={() => window.print()}>Imprimir o guardar</button>
         </header>
 
-        {required ? <div className="terms-required"><strong>Necesitamos tu aceptación para continuar.</strong><span>Lee este documento. El panel permanecerá bloqueado hasta que aceptes la versión vigente.</span></div> : null}
+        {required ? <div className="terms-required">
+          <strong>{acceptance.previouslyAcceptedVersion ? 'Hemos actualizado nuestras condiciones.' : 'Necesitamos tu aceptación para continuar.'}</strong>
+          <span>{acceptance.previouslyAcceptedVersion
+            ? 'Como hacemos cambios para mejorar y proteger el servicio, revisa la nueva versión y acéptala para continuar.'
+            : 'Lee este documento. El panel permanecerá bloqueado hasta que aceptes la versión vigente.'}</span>
+        </div> : null}
         {acceptedDate ? <p className="terms-accepted" role="status">Aceptada el {acceptedDate}</p> : null}
 
         <div className="terms-copy">

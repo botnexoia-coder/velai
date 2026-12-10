@@ -25,8 +25,12 @@ test('panel terms: canonical digest, mandatory API gate and versioned acceptance
     return testing.adminRouter(request, env, ctx, url.pathname, url, {}, scope);
   };
 
+  await DB.prepare(`INSERT INTO panel_terms_acceptances
+    (email,version,document_sha256,accepted_at,role_at_acceptance,tenant_id_at_acceptance)
+    VALUES (?,?,?,?,?,?)`).bind('admin@velai.test', '2026-01-01-v1', 'old-digest', '2026-01-01T10:00:00.000Z', 'velai', null).run();
+
   const meBefore = await (await call('me')).json();
-  assert.deepEqual(meBefore.terms, { version: PANEL_TERMS_VERSION, documentSha256: PANEL_TERMS_SHA256, accepted: false, acceptedAt: null, storageAvailable: true });
+  assert.deepEqual(meBefore.terms, { version: PANEL_TERMS_VERSION, documentSha256: PANEL_TERMS_SHA256, accepted: false, acceptedAt: null, previouslyAcceptedVersion: '2026-01-01-v1', storageAvailable: true });
   await assert.rejects(call('stats'), (error) => error.status === 428 && error.code === 'terms_acceptance_required');
   const terms = await (await call('terms')).json();
   assert.equal(terms.document.version, PANEL_TERMS_VERSION);
@@ -41,7 +45,7 @@ test('panel terms: canonical digest, mandatory API gate and versioned acceptance
   const meAfter = await (await call('me')).json();
   assert.equal(meAfter.terms.accepted, true);
   assert.equal(meAfter.terms.acceptedAt, accepted.acceptedAt);
-  const row = await DB.prepare('SELECT email,version,document_sha256,role_at_acceptance,tenant_id_at_acceptance FROM panel_terms_acceptances').first();
+  const row = await DB.prepare('SELECT email,version,document_sha256,role_at_acceptance,tenant_id_at_acceptance FROM panel_terms_acceptances WHERE version=?').bind(PANEL_TERMS_VERSION).first();
   assert.deepEqual(row, { email: 'admin@velai.test', version: PANEL_TERMS_VERSION, document_sha256: PANEL_TERMS_SHA256, role_at_acceptance: 'velai', tenant_id_at_acceptance: null });
 });
 
