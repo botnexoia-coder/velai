@@ -19,6 +19,10 @@ export const configuracion = new Hono();
 async function termsStatus(env, scope) {
   const base = { version: PANEL_TERMS_VERSION, documentSha256: PANEL_TERMS_SHA256 };
   if (env.MOBILE_PREVIEW_READ_ONLY) return { ...base, accepted: true, acceptedAt: null, previouslyAcceptedVersion: null, storageAvailable: true };
+  // La inyección de los tests/E2E mantiene las cuentas sintéticas aceptadas. En
+  // producción la propiedad no existe y el estado siempre sale de D1.
+  if (scope.termsAccepted === true) return { ...base, accepted: true, acceptedAt: null, previouslyAcceptedVersion: null, storageAvailable: true };
+  if (scope.termsAccepted === false) return { ...base, accepted: false, acceptedAt: null, previouslyAcceptedVersion: null, storageAvailable: true };
   try {
     return { ...base, ...(await panelTermsAcceptance(env, scope.email)), storageAvailable: true };
   } catch (_) {
