@@ -5,7 +5,7 @@ import { esSocio, partesAdmin } from '../middleware.js';
 import { HttpError, json, NO_STORE, readJson } from '../app.js';
 import { fail, choice, textField, uuid, integer, versionOf, day, canonical, digest, FIELDS, MONEDAS,
   normalizeInvoice, fromRow, scopeOf, summarize, invoiceIssues, csvSafe, moneyText } from '../fiscal.js';
-import { ejercicioDe, reservarNumero, insertarNumerado, errorNumeracion } from '../facturas-numeracion.js';
+import { ejercicioDe, numeroDe, SECUENCIA_MAX, reservarNumero, insertarNumerado, errorNumeracion } from '../facturas-numeracion.js';
 
 export const fiscal = new Hono();
 const ROOT = '/api/admin/gestion';
@@ -36,6 +36,7 @@ async function invoice(db, id) {
 }
 async function linkedRecords(db, item) {
   await entity(db, item.entidad_id);
+  await validateDraftSeries(db,item);
   await empresaDeCatalogo(db,item.contraparte_nombre);
   if (item.compra_id) {
     const purchase = await db.prepare('SELECT entidad_id,moneda,vehiculo_id FROM g_compras WHERE id=?').bind(item.compra_id).first();
@@ -61,7 +62,7 @@ async function externalKey(item) {
   return digest([item.entidad_id, item.tipo, item.tipo === 'recibida' ? item.contraparte_nif.toUpperCase().replace(/\s/g, '') : '', item.numero.trim().toUpperCase(), item.fecha_emision.slice(0, 4)]);
 }
 const WRITE_FIELDS = FIELDS.filter((k) => k !== 'lineas');
-function valuesOf(item) { return { ...Object.fromEntries(WRITE_FIELDS.map((k) => [k, item[k]])), base: item.base, iva: item.iva, retencion: item.retencion, total: item.total, lineas_json: JSON.stringify(item.lineas) }; }
+function valuesOf(item) { return { ...Object.fromEntries(WRITE_FIELDS.map((k) => [k, item[k] ?? null])), base: item.base, iva: item.iva, retencion: item.retencion, total: item.total, lineas_json: JSON.stringify(item.lineas) }; }
 async function create(db, b, actor, correction = null) {
   const id = uuid(b.id), item = normalizeInvoice(b), request_hash = await digest({ ...item, correccion_de: correction?.id ?? null, motivo_correccion: b.motivo ?? null });
   const previous = await db.prepare('SELECT * FROM g_facturas WHERE id=?').bind(id).first();
@@ -106,6 +107,85 @@ async function rangeRows(db, s) {
   return rows.map(fromRow);
 }
 function queryScope(url) { return scopeOf(Object.fromEntries(url.searchParams)); }
+
+// Catálogo de planificación independiente de la emisión bloqueada. ALQ/VEH son
+// propuestas de uso; verlas o guardarlas en un borrador no las activa fiscalmente.
+const SERIES_BASE = [
+  { prefijo:'F', nombre:'Facturas ordinarias · software y servicios', clase:'ordinaria', estado:'prevista' },
+  { prefijo:'ALQ', nombre:'Alquileres', clase:'ordinaria', estado:'propuesta' },
+  { prefijo:'VEH', nombre:'Venta de vehículos', clase:'ordinaria', estado:'propuesta' },
+  { prefijo:'R', nombre:'Facturas rectificativas', clase:'rectificativa', estado:'prevista' },
+  { prefijo:'PR', nombre:'Pruebas internas', clase:'prueba', estado:'prueba' },
+];
+async function seriesOf(db,id) {
+  const local=(await db.prepare('SELECT prefijo,nombre FROM g_factura_series_borrador WHERE entidad_id=? ORDER BY prefijo').bind(id).all()).results;
+  return [...SERIES_BASE,...local.map(row=>({...row,clase:'ordinaria',estado:'configurada'}))];
+}
+async function validateDraftSeries(db,item){
+  if (!item.serie_borrador) return;
+  const found=(await seriesOf(db,item.entidad_id)).find(row=>row.prefijo===item.serie_borrador);
+  if (!found || found.clase!==item.clase) fail('serie_borrador_invalida');
+}
+function yearOf(v){
+  if (typeof v!=='string' || !/^\d{4}$/.test(v) || +v<2000 || +v>2100) fail('ejercicio_invalido');
+  return Number(v);
+}
+async function candidatesOf(db,id,year,series) {
+  const counters=(await db.prepare('SELECT familia,ultimo FROM g_factura_contadores WHERE entidad_id=? AND ejercicio=?').bind(id,year).all()).results;
+  const start=new Map(counters.map(r=>[r.familia,r.ultimo]));
+  // Sólo lectura orientativa. Documentos no registrados no cuentan. No se asigna
+  // nada a partir de este máximo, ni se altera la ruta de emisión o el contador.
+  const recorded=(await db.prepare(`WITH originales AS (
+      SELECT upper(trim(numero)) AS n FROM g_facturas
+      WHERE entidad_id=? AND tipo='emitida' AND origen='externa' AND numero IS NOT NULL AND substr(fecha_emision,1,4)=?
+    ), partes AS (
+      SELECT substr(n,1,instr(n,'-')-1) AS prefijo,
+        substr(n,instr(n,'-')+1,4) AS ejercicio,
+        substr(n,instr(n,'-')+5,1) AS guion,
+        substr(n,instr(n,'-')+6) AS consecutivo FROM originales
+    )
+    SELECT prefijo, MAX(CAST(consecutivo AS INTEGER)) AS ultimo FROM partes
+    WHERE ejercicio=? AND guion='-' AND length(consecutivo)>=3 AND consecutivo NOT GLOB '*[^0-9]*'
+    GROUP BY prefijo`).bind(id,String(year),String(year)).all()).results;
+  for (const row of recorded) if (row.prefijo!=='PR') start.set(row.prefijo,Math.max(start.get(row.prefijo)??0,row.ultimo));
+  return series.map(row=>{
+    const seq=(start.get(row.prefijo)??0)+1;
+    return {...row,siguiente:seq<=SECUENCIA_MAX?(row.prefijo==='PR'?numeroDe('PR',year,seq):`${row.prefijo}-${year}-${String(seq).padStart(3,'0')}`):null};
+  });
+}
+fiscal.get(`${ROOT}/series-factura`,async c=>{
+  const {env,scope,url}=partesAdmin(c);
+  if(!esSocio(env,scope)) fail('not_authorized',403);
+  const id=textField(url.searchParams.get('entidad_id'),100,true),year=yearOf(url.searchParams.get('ejercicio'));
+  await entity(env.DB,id);
+  return json({ejercicio:year,items:await candidatesOf(env.DB,id,year,await seriesOf(env.DB,id)),orientativo:true},200,NO_STORE);
+});
+fiscal.post(`${ROOT}/series-factura`,async c=>{
+  const {env,scope,request,actor}=partesAdmin(c);
+  if(!esSocio(env,scope)) fail('not_authorized',403);
+  const b=await bodyOf(request,['entidad_id','prefijo','nombre']);
+  const id=textField(b.entidad_id,100,true),prefijo=textField(b.prefijo,10,true).toUpperCase(),nombre=textField(b.nombre,90,true);
+  if(!/^[A-Z][A-Z0-9]{0,9}$/.test(prefijo)) fail('prefijo_invalido');
+  if(SERIES_BASE.some(item=>item.prefijo===prefijo)) fail('prefijo_reservado',409);
+  await entity(env.DB,id);
+  const now=new Date().toISOString();
+  const out=await env.DB.batch([
+    env.DB.prepare('INSERT INTO g_factura_series_borrador(entidad_id,prefijo,nombre,created_by,created_at) VALUES (?,?,?,?,?) ON CONFLICT(entidad_id,prefijo) DO NOTHING').bind(id,prefijo,nombre,actor,now),
+    audit(env.DB,'serie_borrador_alta',id,actor,now,{prefijo,nombre},true)
+  ]);
+  if(!out[0].meta.changes) fail('serie_ya_existe',409);
+  return json({item:{prefijo,nombre,clase:'ordinaria',estado:'configurada'}},201,NO_STORE);
+});
+fiscal.post(`${ROOT}/borradores-factura/vista-previa`,async c=>{
+  const {env,scope,request}=partesAdmin(c);
+  if(!esSocio(env,scope)) fail('not_authorized',403);
+  const b=await bodyOf(request,FIELDS);
+  if(b.origen!=='borrador'||b.tipo!=='emitida'||b.estado!=='borrador'||b.numero!=null) fail('vista_solo_borrador');
+  const item=normalizeInvoice(b);
+  await linkedRecords(env.DB,item);
+  const e=await entity(env.DB,item.entidad_id);
+  return json({item,emisor:{nombre:e.nombre,nif:e.nif,direccion:e.direccion}},200,NO_STORE);
+});
 
 fiscal.get(`${ROOT}/facturas`, async (c) => {
   const { env, scope, url } = partesAdmin(c);

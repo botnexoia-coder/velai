@@ -3,3 +3,16 @@
 @media(prefers-reduced-motion:reduce){.fiscal-editor *{scroll-behavior:auto}}
 
 .fiscal-editor .g-fields{margin-block:14px}.g-modal .fiscal-checkbox{flex-direction:row}.fiscal-head h1{font-weight:900}
+
+.fiscal-series-panel,.fiscal-series-controls{display:grid;gap:12px}
+.fiscal-series-panel .fiscal-series-head{display:flex;align-items:end;gap:14px;flex-wrap:wrap}
+.fiscal-series-head label{display:grid;gap:5px}
+.fiscal-series-head input{width:125px}
+.fiscal-series-list{overflow-x:auto}
+.fiscal-series-list table{width:100%;min-width:0;border-collapse:collapse;text-align:left;font-size:.88rem}
+.fiscal-series-list th,.fiscal-series-list td{padding:9px 10px;border-bottom:1px solid var(--border,#dedad5)}
+.fiscal-series-list td:last-child{white-space:nowrap;font-variant-numeric:tabular-nums}
+.fiscal-series-list td small{display:block;color:var(--muted)}
+.fiscal-series-controls{margin:12px 0}
+.fiscal-series-controls>button{justify-self:start}
+.fiscal-series-next{display:block;margin-top:5px;font-variant-numeric:tabular-nums}

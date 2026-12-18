@@ -294,3 +294,70 @@ test('las rutas de numeración cierran a no socios antes de D1', async (t) => {
     }
   }
 });
+
+test('series de borrador: próximos orientativos separados por emisor, año y serie; sólo originales con formato reconocido', async t=>{
+  const {api,alta,contadores}=await fixture(t);
+  const external=(numero,fecha_emision,entidad_id=E1)=>{
+    return alta({numero,fecha_emision,entidad_id,estado:'registrada',origen:'externa'});
+  };
+  await external('ALQ-2026-001','2026-12-01');
+  await external('ALQ-2026-003','2026-12-12'); // 002 queda como hueco pasado, no se propone.
+  await external('ALQ-2026-no','2026-12-13');
+  await external('ALQ-2026-9','2026-12-13');
+  await external('ALQ-2026-008','2027-01-01'); // El ejercicio escrito no coincide con expedición.
+  await external('F-2026-041','2026-12-14');
+  await external('ALQ-2026-022','2026-12-14',E2);
+  const list=async(entidad=E1,year=2026)=>(await api(`series-factura?entidad_id=${entidad}&ejercicio=${year}`));
+  const first=await list();
+  assert.equal(first.status,200);
+  assert.equal(first.orientativo,true);
+  assert.deepEqual(Object.fromEntries(first.items.map(s=>[s.prefijo,s.siguiente])),{F:'F-2026-042',ALQ:'ALQ-2026-004',VEH:'VEH-2026-001',R:'R-2026-001',PR:'PR-2026-001'});
+  assert.equal((await list(E2)).items.find(s=>s.prefijo==='ALQ').siguiente,'ALQ-2026-023');
+  assert.equal((await list(E1,2027)).items.find(s=>s.prefijo==='ALQ').siguiente,'ALQ-2027-001');
+  assert.equal((await list(E1,1999)).status,400);
+  assert.deepEqual(await contadores(),[]);
+});
+
+test('vista previa calcula pero no escribe; reabrir borrador guarda sólo serie y no habilita emisión ni pruebas PR',async t=>{
+  const {api,call,contadores,count}=await fixture(t);
+  const {id,...body}=borrador({serie_borrador:'ALQ',fecha_emision:'2026-12-18',lineas:[line({precio_unitario:50000})],nota:'Privada'});
+  const preview=async()=>api('borradores-factura/vista-previa','POST',body);
+  const demo=await preview();
+  assert.equal(demo.status,200);
+  assert.equal(demo.item.numero,null);
+  assert.equal(demo.item.serie_borrador,'ALQ');
+  assert.equal(demo.item.total,60500);
+  assert.equal((await preview()).item.total,60500);
+  assert.equal(await count('g_facturas'),0);
+  assert.equal(await count('g_fiscal_eventos'),0);
+  const saved=await api('facturas','POST',{id,...body});
+  assert.equal(saved.status,201);
+  const loaded=await api(`facturas/${id}`);
+  assert.equal(loaded.item.serie_borrador,'ALQ');
+  assert.equal(loaded.item.numero,null);
+  assert.equal((await api(`facturas/${id}/emitir`,'POST',{})).status,409);
+  assert.equal((await api('facturas','POST',{...borrador(),serie_borrador:'PR'})).status,400);
+  assert.equal((await api('facturas','POST',{...borrador(),serie_borrador:'R'})).status,400);
+  const amended=await api(`facturas/${id}`,'PATCH',{version:1,serie_borrador:'VEH'});
+  assert.equal(amended.item.serie_borrador,'VEH');
+  assert.equal((await api('borradores-factura/vista-previa','POST',{...body,numero:'ALQ-2026-001'})).status,400);
+  assert.equal(await count('g_facturas_prueba'),0);
+  assert.deepEqual(await contadores(),[]);
+  const outsider={role:'client',tenantId:'qa',email:'persona@cliente.test'};
+  assert.equal((await call('borradores-factura/vista-previa','POST',body,outsider)).status,403);
+  assert.equal((await call(`series-factura?entidad_id=${E1}&ejercicio=2026`,'GET',undefined,outsider)).status,403);
+});
+
+test('alta de serie explícita: valida y evita duplicados; la opción sólo aparece en ese emisor',async t=>{
+  const {api,contadores,count}=await fixture(t);
+  const alta=(values={})=>api('series-factura','POST',{entidad_id:E1,prefijo:'b',nombre:'Otros servicios',...values});
+  assert.equal((await alta()).item.prefijo,'B');
+  assert.equal((await alta({prefijo:'B'})).error,'serie_ya_existe');
+  assert.equal((await alta({prefijo:'PR'})).error,'prefijo_reservado');
+  assert.equal((await alta({prefijo:'B-2026'})).error,'prefijo_invalido');
+  const list=async(id)=>(await api(`series-factura?entidad_id=${id}&ejercicio=2027`)).items;
+  assert.equal((await list(E1)).find(s=>s.prefijo==='B').siguiente,'B-2027-001');
+  assert.equal((await list(E2)).some(s=>s.prefijo==='B'),false);
+  assert.equal(await count('g_fiscal_eventos',"tipo='serie_borrador_alta'"),1);
+  assert.deepEqual(await contadores(),[]);
+});

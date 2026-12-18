@@ -64,7 +64,7 @@ export async function digest(value) {
   const bytes = new TextEncoder().encode(typeof value === 'string' ? value : canonical(value));
   return [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
-export const FIELDS = ['entidad_id', 'negocio', 'tipo', 'estado', 'origen', 'clase', 'tratamiento_fiscal', 'nota_fiscal', 'contraparte_nif', 'contraparte_nombre', 'contraparte_direccion', 'numero', 'fecha_emision', 'fecha_operacion', 'fecha_recepcion', 'moneda', 'compra_id', 'vehiculo_id', 'proveedor_emision', 'nota', 'rectifica_id', 'lineas'];
+export const FIELDS = ['entidad_id', 'negocio', 'tipo', 'estado', 'origen', 'clase', 'tratamiento_fiscal', 'nota_fiscal', 'contraparte_nif', 'contraparte_nombre', 'contraparte_direccion', 'numero', 'fecha_emision', 'fecha_operacion', 'fecha_recepcion', 'moneda', 'compra_id', 'vehiculo_id', 'proveedor_emision', 'nota', 'rectifica_id', 'serie_borrador', 'lineas'];
 export function normalizeInvoice(b) {
   const clase = choice(b.clase ?? 'ordinaria', ['ordinaria', 'rectificativa'], 'clase');
   const amounts = calculateLines(b.lineas, clase);
@@ -82,6 +82,12 @@ export function normalizeInvoice(b) {
     rectifica_id: b.rectifica_id ? uuid(b.rectifica_id) : null,
     ...amounts,
   };
+  // Sólo es una preferencia del borrador; no puede convertirse en un número fiscal.
+  if (b.serie_borrador != null) {
+    if (item.tipo !== 'emitida' || item.origen !== 'borrador' || item.estado !== 'borrador' || item.numero ||
+        typeof b.serie_borrador !== 'string' || !/^[A-Z][A-Z0-9]{0,9}$/.test(b.serie_borrador)) fail('serie_borrador_invalida');
+    item.serie_borrador = b.serie_borrador;
+  }
   if (item.estado === 'registrada' && (item.origen !== 'externa' || !item.numero || !item.fecha_emision)) fail('original_externo_incompleto');
   if (clase === 'ordinaria' && item.rectifica_id) fail('referencia_rectificativa_invalida');
   return item;

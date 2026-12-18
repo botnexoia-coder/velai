@@ -14,3 +14,6 @@ dialog.g-modal .invoice-trial-sheet table{min-width:0;table-layout:fixed}
 .invoice-trial-sheet th:nth-child(5),.invoice-trial-sheet td:nth-child(5){width:19%}
 @media screen and (max-width:600px){dialog.g-modal .invoice-trial-sheet table{min-width:500px}}
 @media print{html:has(.invoice-trial-sheet){background:white!important;color-scheme:light!important}}
+
+.invoice-draft-sheet .invoice-trial-number>div:first-child strong,.invoice-draft-sheet .invoice-trial-header strong{color:#a72935}
+@media print{dialog.g-modal:has(.invoice-draft-sheet)>[role=alert]{display:none!important}.invoice-draft-sheet .invoice-trial-print-mark{color:#a72935}}

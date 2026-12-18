@@ -10,6 +10,16 @@ const factura:Factura={id:F,entidad_id:E,moneda:'EUR',negocio:'velai',tipo:'reci
 function mount({path='/facturacion',item=factura,socio=true,failFirst=false,active=true}={}){
  const calls:{path:string;method:string;body?:Record<string,unknown>}[]=[];let writes=0;let saved=item;
  vi.stubGlobal('fetch',vi.fn(async(input:string,init?:RequestInit)=>{const u=new URL(String(input),'https://panel.test'),method=init?.method||'GET',body=init?.body?JSON.parse(String(init.body)):undefined;calls.push({path:u.pathname+u.search,method,body});
+ if(u.pathname.endsWith('/vista-previa'))return Response.json({item:{
+   ...saved,...body,base:50000,iva:10500,retencion:0,total:60500,lineas:[{...factura.lineas[0],...body.lineas[0],base:50000,iva:10500,total:60500}],
+  },emisor:{nombre:'Velai demo',nif:null,direccion:null}});
+ if(u.pathname.endsWith('/series-factura')&&method==='GET'){
+  const year=u.searchParams.get('ejercicio');
+  return Response.json({items:[
+   {prefijo:'ALQ',nombre:'Alquileres',clase:'ordinaria',estado:'propuesta',siguiente:`ALQ-${year}-001`},
+   {prefijo:'PR',nombre:'Pruebas internas',clase:'prueba',estado:'prueba',siguiente:`PR-${year}-001`},
+  ]});
+ }
  if(method!=='GET'){if(failFirst&&++writes===1)return Response.json({error:'network_failed'},{status:503});saved={...saved,...body,id:body.id||saved.id};return Response.json({item:saved});}
  if(u.pathname==='/api/admin/me')return Response.json({role:socio?'velai':'cliente',socio});
  if(u.pathname.endsWith('/catalogos'))return Response.json({entidades:[{id:E,nombre:'Velai provisional',tipo:'sociedad',nif:active?'NIF-VELAI':null,direccion:active?'Dirección Velai':null,estado:active?'activa':'pendiente',version:1}],cuentas:[],socios:[],negocios:['velai','coches','dialogos','comun']});
@@ -29,3 +39,37 @@ it('REBU conserva precio final sin proponer desglose de IVA',async()=>{const {us
 it('convierte decimales exactos y rechaza negativos ordinarios',()=>{expect(parseMinor('0,29','EUR')).toBe(29);expect(parseMinor('-12.01','EUR',true)).toBe(-1201);expect(parseMinor('1000','COP')).toBe(1000);expect(()=>parseMinor('-1','EUR')).toThrow();expect(()=>parseMinor('1.001','EUR')).toThrow();});
 it('registra un original externo con su número y fecha sin generar otra factura',async()=>{const {user,calls}=mount();await user.click(await screen.findByRole('button',{name:'Registrar factura externa'}));const d=within(screen.getByRole('dialog',{name:'Registrar factura externa'}));await user.selectOptions(d.getByLabelText('Tipo de factura'),'recibida');await user.type(d.getByLabelText('Número exacto del original'),'PROVEEDOR-2026-9');await user.type(d.getByLabelText('Fecha de expedición del original'),'2026-10-09');await user.type(d.getByLabelText('Descripción'),'Compra de equipos');await user.type(d.getByLabelText('Precio línea 1 (EUR)'),'796,75');await user.click(d.getByRole('button',{name:'Guardar registro'}));await waitFor(()=>expect(calls.some(c=>c.method==='POST')).toBe(true));expect(calls.find(c=>c.method==='POST')?.body).toMatchObject({tipo:'recibida',origen:'externa',estado:'registrada',numero:'PROVEEDOR-2026-9',fecha_emision:'2026-10-09',lineas:[{iva_bp:null}]});expect(calls.some(c=>c.path.includes('/movimientos'))).toBe(false);});
 it('editar conserva la compra vinculada aunque no esté en la lista reciente',async()=>{const compra='00000000-0000-4000-8000-000000000004';const {user,calls}=mount({path:`/facturacion?factura=${F}`,item:{...factura,compra_id:compra}});await user.click(await screen.findByRole('button',{name:'Editar registro'}));const d=within(screen.getByRole('dialog',{name:'Editar registro de factura'}));expect(d.getByLabelText('Compra relacionada (opcional)')).toHaveValue(compra);await user.click(d.getByRole('button',{name:'Guardar registro'}));await waitFor(()=>expect(calls.some(c=>c.method==='PATCH')).toBe(true));expect(calls.find(c=>c.method==='PATCH')?.body?.compra_id).toBe(compra);});
+it('imprime la vista previa sin guardar ni generar PR y mantiene la serie al guardar',async()=>{
+ const {user,calls}=mount();
+ const print=vi.spyOn(window,'print').mockImplementation(()=>{});
+ try{
+  await user.click(await screen.findByRole('button',{name:'Preparar borrador'}));
+  const editor=within(screen.getByRole('dialog',{name:'Preparar borrador'}));
+  await editor.findByRole('option',{name:'ALQ · Alquileres (propuesta)'});
+  expect(editor.queryByRole('option',{name:/PR ·/})).not.toBeInTheDocument();
+  await user.selectOptions(editor.getByLabelText('Serie prevista'),'ALQ');
+  await user.type(editor.getByLabelText('Fecha prevista (opcional)'),'2027-01-03');
+  await user.type(editor.getByLabelText('Descripción'),'Alquiler de furgoneta');
+  await user.type(editor.getByLabelText('Precio línea 1 (EUR)'),'500');
+  await user.type(editor.getByLabelText('IVA línea 1 (%)'),'21');
+  await user.type(editor.getByLabelText('Nota interna'),'No imprimir esto');
+  await user.click(editor.getByRole('button',{name:'Vista previa sin guardar'}));
+  const vista=within(await screen.findByRole('dialog',{name:'Vista previa del borrador'}));
+  expect(await vista.findByText('ALQ-2027-001')).toBeInTheDocument();
+  expect(vista.getByText('BORRADOR / SIN VALIDEZ FISCAL')).toBeInTheDocument();
+  expect(vista.queryByText('No imprimir esto')).not.toBeInTheDocument();
+  expect(vista.queryByText('B00000000')).not.toBeInTheDocument();
+  await user.click(vista.getByRole('button',{name:'Imprimir / Guardar PDF'}));
+  expect(print).toHaveBeenCalledOnce();
+  expect(calls.filter(c=>c.method!=='GET').map(c=>c.path)).toEqual(['/api/admin/gestion/borradores-factura/vista-previa']);
+  await user.click(vista.getByRole('button',{name:'Cerrar'}));
+  await user.click(editor.getByRole('button',{name:'Guardar borrador'}));
+  const detail=within(await screen.findByRole('dialog',{name:'Detalle de factura'}));
+  const saved=calls.find(c=>c.method==='POST'&&c.path.endsWith('/facturas'));
+  expect(saved?.body).toMatchObject({serie_borrador:'ALQ',numero:null,fecha_emision:'2027-01-03'});
+  await user.click(await detail.findByRole('button',{name:'Ver / imprimir borrador'}));
+  const reopened=within(await screen.findByRole('dialog',{name:'Vista previa del borrador'}));
+  expect(await reopened.findByText('ALQ-2027-001')).toBeInTheDocument();
+  expect(calls.filter(c=>c.method!=='GET')).toHaveLength(2);
+ }finally{print.mockRestore();}
+});
