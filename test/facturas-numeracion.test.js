@@ -384,3 +384,48 @@ test('el rol se aplica a una contraparte nueva; cambiar el catálogo no reescrib
  assert.equal((await api(`facturas/${draft.id}`,'PATCH',{version:1,nota:'Edición explícita sin cambiar contraparte'})).status,200);
  assert.equal((await api('facturas','POST',borrador())).error,'empresa_rol_incompatible');
 });
+
+test('cuentas de cobro: elección explícita, enmascarada y congelada sin emisión',async t=>{
+  const {DB,api,call,alta,contadores}=await fixture(t);
+  const a=UUID(),b=UUID(),foreign=UUID(),cop=UUID();
+  for(const [id,entidad,moneda] of [[a,E1,'EUR'],[b,E1,'EUR'],[foreign,E2,'EUR'],[cop,E1,'COP']])
+    await DB.prepare('INSERT INTO g_cuentas(id,nombre,entidad_id,moneda,created_by,created_at,updated_at) VALUES (?,?,?,?,?,?,?)').bind(id,'Demo',entidad,moneda,'qa','2026-01-01','2026-01-01').run();
+  const resource='cuentas-cobro-factura', url=resource+'?entidad_id='+E1;
+  const saldo=(uso,cuenta_id,iban,activa=true,version=0)=>api(resource,'PUT',{entidad_id:E1,uso,cuenta_id,iban,activa,version});
+  const p='ES5500000000000000000001',f='ES2800000000000000000002',n='ES9800000000000000000003';
+  assert.equal((await api(url)).items.every(o=>!o.disponible),true);
+  assert.equal((await saldo('principal',foreign,p)).status,400);
+  assert.equal((await saldo('principal',cop,p)).status,400);
+  assert.equal((await saldo('principal',a,p.slice(0,-1)+'9')).error,'iban_invalido');
+  assert.equal((await saldo('principal',a,p,false)).status,200);
+  assert.equal((await saldo('prestamo',b,'es28 0000 0000 0000 0000 0002')).status,200);
+  assert.equal((await saldo('prestamo',a,f,true,1)).status,409);
+  assert.equal((await call(url,'GET',undefined,{...PERSON,email:'no-socio@test'})).status,403);
+  const options=await api(url);assert.deepEqual(options.items.map(o=>[o.disponible,o.ultimos4]),[[false,'0001'],[true,'0002']]);
+  assert.ok(!JSON.stringify(options).includes(f));
+  const blank=await alta();assert.equal(blank.cuenta_cobro,null);assert.equal(blank.pago_transferencia,0);
+  const pending=await alta({pago_transferencia:true});assert.equal(pending.pago_transferencia,1);assert.equal(pending.cuenta_cobro,null);
+  assert.equal((await api('facturas','POST',borrador({cuenta_cobro:{uso:'principal',version:1}}))).status,409);
+  assert.equal((await api('facturas','POST',borrador({moneda:'COP',cuenta_cobro:{uso:'prestamo',version:1}}))).status,400);
+  assert.equal((await api('facturas','POST',borrador({tipo:'recibida',cuenta_cobro:{uso:'prestamo',version:1}}))).status,400);
+  const pick={uso:'prestamo',version:1};
+  const {id,...payload}=borrador({cuenta_cobro:pick});
+  const preview=await api('borradores-factura/vista-previa','POST',payload);
+  assert.equal(preview.item.cuenta_cobro.iban,f); assert.ok(!JSON.stringify(preview).includes(p));
+  assert.equal((await api('facturas/'+id)).status,404);
+  const saved=(await api('facturas','POST',{id,...payload})).item;assert.equal(saved.cuenta_cobro.iban,f);
+  const list=await api('facturas?entidad_id='+E1+'&moneda=EUR');
+  assert.ok(!JSON.stringify(list).includes(f));
+  assert.equal((await saldo('prestamo',b,n,false,1)).status,200);
+  assert.equal((await api('facturas','POST',borrador({cuenta_cobro:pick}))).status,409);
+  assert.equal((await api('facturas/'+saved.id)).item.cuenta_cobro.iban,f);
+  const change=await api('facturas/'+saved.id,'PATCH',{version:saved.version,nota:'Edición sin cambio de cuenta'});
+  assert.equal(change.item.cuenta_cobro.iban,f);
+  assert.equal((await api('borradores-factura/vista-previa','POST',{...payload,borrador_id:saved.id,borrador_version:change.item.version})).item.cuenta_cobro.iban,f);
+  const cleared=await api('facturas/'+saved.id,'PATCH',{version:change.item.version,pago_transferencia:false,cuenta_cobro:null});
+  assert.equal(cleared.item.pago_transferencia,0);assert.equal(cleared.item.cuenta_cobro,null);
+  assert.equal((await api('facturas/'+saved.id+'/emitir','POST',{})).status,409);
+  assert.deepEqual(await contadores(),[]);
+  const logs=(await DB.prepare('SELECT detalle_json FROM g_fiscal_eventos').all()).results;
+  assert.ok(![p,f,n].some(v=>JSON.stringify(logs).includes(v)));
+});

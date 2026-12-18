@@ -43,3 +43,18 @@ No se cambian automáticamente los datos guardados al editar/reabrir una factura
 Las fichas permiten persona y teléfono de contacto opcionales, que no se copian
 ni muestran en las facturas. Para no romper los nombres históricos, la edición
 de ficha conserva su razón social; permite corregir rol, NIF, domicilio y contacto.
+
+## Cuentas de cobro (sólo borrador de venta EUR)
+
+En Facturación → Cuentas de cobro se vinculan dos opciones a cuentas EUR
+existentes del emisor: **Cuenta VELAI** (principal) y **Cuenta del préstamo**
+(alternativa manual autorizada). Aplicar 0075 después de 0074 antes de publicar;
+la migración no vincula ni activa ninguna cuenta. Solo admite IBAN español
+válido en este flujo. Comprobar la titularidad y autorización antes de introducirlo
+(el dígito de control no prueba el titular). El catálogo muestra sólo cuatro
+dígitos. En un borrador, marcar “Pago por transferencia” no asigna una cuenta
+por defecto: sin elegir una, la vista no muestra IBAN. Al guardar se conserva
+la copia de la cuenta seleccionada; cambiar la configuración no modifica
+los borradores existentes, y desmarcar y guardar retira sus datos del borrador.
+El PDF de revisión no solicita pagos. Los originales y las muestras PR no se
+modifican ni incluyen los datos del nuevo selector.

@@ -94,7 +94,7 @@ export function normalizeInvoice(b) {
 }
 export function fromRow(row) {
   if (!row) return null;
-  const { lineas_json, snapshot_json, request_hash, external_key, ...item } = row;
+  const { lineas_json, snapshot_json, cuenta_cobro_json, request_hash, external_key, ...item } = row;
   return { ...item, lineas: JSON.parse(lineas_json), snapshot: snapshot_json ? JSON.parse(snapshot_json) : null };
 }
 export function scopeOf(input) {

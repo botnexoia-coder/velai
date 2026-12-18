@@ -65,15 +65,16 @@ async function externalKey(item) {
 const WRITE_FIELDS = FIELDS.filter((k) => k !== 'lineas');
 function valuesOf(item) { return { ...Object.fromEntries(WRITE_FIELDS.map((k) => [k, item[k] ?? null])), base: item.base, iva: item.iva, retencion: item.retencion, total: item.total, lineas_json: JSON.stringify(item.lineas) }; }
 async function create(db, b, actor, correction = null) {
-  const id = uuid(b.id), item = normalizeInvoice(b), request_hash = await digest({ ...item, correccion_de: correction?.id ?? null, motivo_correccion: b.motivo ?? null });
+  const id = uuid(b.id), item = normalizeInvoice(b), pick=cuentaChoice(b.cuenta_cobro,item), transfer=modoTransferencia(b.pago_transferencia,item,!!pick), request_hash = await digest({ ...item, ...(pick?{cuenta_cobro:pick}:{}), ...(transfer?{pago_transferencia:true}:{}), correccion_de: correction?.id ?? null, motivo_correccion: b.motivo ?? null });
   const previous = await db.prepare('SELECT * FROM g_facturas WHERE id=?').bind(id).first();
   if (previous) {
     if (previous.request_hash !== request_hash) fail('id_reutilizado', 409);
-    return { item: fromRow(await invoice(db, id)), status: 200 };
+    return { item: detalle(await invoice(db, id)), status: 200 };
   }
   await linkedRecords(db, item, correction);
   if (correction) assertSameIdentity(correction, item);
-  const now = new Date().toISOString(), record = { id, ...valuesOf(item), iva_deducible: 0, root_id: correction?.root_id ?? id,
+  const bank=await resolveCuenta(db,item,pick);
+  const now = new Date().toISOString(), record = { id, ...valuesOf(item), cuenta_cobro_json:bank?canonical(bank):null, pago_transferencia:+transfer, iva_deducible: 0, root_id: correction?.root_id ?? id,
     correccion_de: correction?.id ?? null, motivo_correccion: correction ? textField(b.motivo, 2000, true) : null,
     external_key: await externalKey(item), request_hash, created_by: actor, updated_by: actor, created_at: now, updated_at: now };
   const keys = Object.keys(record);
@@ -87,11 +88,11 @@ async function create(db, b, actor, correction = null) {
     const concurrent = await db.prepare('SELECT * FROM g_facturas WHERE id=?').bind(id).first();
     if (concurrent) {
       if (concurrent.request_hash !== request_hash) fail('id_reutilizado', 409);
-      return { item: fromRow(await invoice(db, id)), status: 200 };
+      return { item: detalle(await invoice(db, id)), status: 200 };
     }
     normalizeError(e);
   }
-  return { item: fromRow(await invoice(db, id)), status: 201 };
+  return { item: detalle(await invoice(db, id)), status: 201 };
 }
 function assertSameIdentity(old, next) {
   for (const key of ['entidad_id', 'moneda', 'tipo', 'numero', 'contraparte_nif', 'fecha_emision', 'fecha_operacion', 'origen', 'clase', 'rectifica_id']) {
@@ -107,6 +108,77 @@ async function rangeRows(db, s) {
   if (rows.length > 5000) fail('demasiadas_facturas_dividir_periodo', 409);
   return rows.map(fromRow);
 }
+const cuentaUsos=['principal','prestamo'];
+const cuentaLabel={principal:'Cuenta VELAI',prestamo:'Cuenta del préstamo'};
+function ibanNormal(v) {
+  if(typeof v!=='string'||v.length>42) fail('iban_invalido');
+  const iban=v.toUpperCase().replace(/ +/g,'');
+  // Las cuentas de esta configuración son españolas: ES + 22 dígitos.
+  if(!/^ES[0-9]{22}$/.test(iban)) fail('iban_invalido');
+  let rem=0;
+  for(const c of iban.slice(4)+iban.slice(0,4))
+    rem=(rem*(c>='A'?100:10)+(c>='A'?c.charCodeAt(0)-55:Number(c)))%97;
+  if(rem!==1||/^ES[0-9]{2}0{20}$/.test(iban)) fail('iban_invalido');
+  return iban;
+}
+const cuentaSnapshot = row => row?.cuenta_cobro_json ? JSON.parse(row.cuenta_cobro_json) : null;
+function detalle(row) {return {...fromRow(row),cuenta_cobro:cuentaSnapshot(row)};}
+function modoTransferencia(v,item,hasBank=false) {
+  if(v!=null&&typeof v!=='boolean') fail('cuenta_cobro_incompatible');
+  if(v===false&&hasBank) fail('cuenta_cobro_incompatible');
+  const flag=v??hasBank;
+  if(flag&&(item.tipo!=='emitida'||item.origen!=='borrador'||item.estado!=='borrador'||item.moneda!=='EUR'||item.numero)) fail('cuenta_cobro_incompatible');
+  return flag;
+}
+function cuentaChoice(raw,item) {
+  if(raw==null) return null;
+  if(item.tipo!=='emitida'||item.origen!=='borrador'||item.estado!=='borrador'||item.moneda!=='EUR'||item.numero) fail('cuenta_cobro_incompatible');
+  if(typeof raw!=='object'||Array.isArray(raw)||Object.keys(raw).some(k=>!['uso','version'].includes(k))) fail('cuenta_cobro_incompatible');
+  return {uso:choice(raw.uso,cuentaUsos,'uso'),version:versionOf(raw.version)};
+}
+async function resolveCuenta(db,item,pick,old=null) {
+  if(!pick) return null;
+  const saved=cuentaSnapshot(old);
+  if(saved&&saved.uso===pick.uso&&saved.version===pick.version&&old.entidad_id===item.entidad_id) return saved;
+  const cfg=await db.prepare(`SELECT c.* FROM g_factura_cuentas_cobro c
+    JOIN g_cuentas q ON q.id=c.cuenta_id AND q.entidad_id=c.entidad_id AND q.moneda='EUR'
+    WHERE c.entidad_id=? AND c.uso=? AND c.activa=1`).bind(item.entidad_id,pick.uso).first();
+  if(!cfg||cfg.version!==pick.version) fail('cuenta_cobro_no_disponible',409);
+  return {...pick,iban:ibanNormal(cfg.iban),nombre:cuentaLabel[pick.uso]};
+}
+fiscal.get(`${ROOT}/cuentas-cobro-factura`,async c=>{
+  const {env,scope,url}=partesAdmin(c);
+  if(!esSocio(env,scope)) fail('not_authorized',403);
+  const id=textField(url.searchParams.get('entidad_id'),100,true);
+  await entity(env.DB,id);
+  const rows=(await env.DB.prepare(`SELECT c.uso,c.cuenta_id,c.version,c.activa,substr(c.iban,-4) AS ultimos4,
+    CASE WHEN q.entidad_id=c.entidad_id AND q.moneda='EUR' THEN 1 ELSE 0 END AS compatible
+    FROM g_factura_cuentas_cobro c JOIN g_cuentas q ON q.id=c.cuenta_id WHERE c.entidad_id=?`).bind(id).all()).results;
+  return json({items:cuentaUsos.map(uso=>{
+    const row=rows.find(r=>r.uso===uso);
+    return {uso,nombre:cuentaLabel[uso],cuenta_id:row?.cuenta_id??null,version:row?.version??0,ultimos4:row?.compatible?row.ultimos4:null,disponible:!!(row?.compatible&&row.activa)};
+  })},200,NO_STORE);
+});
+fiscal.put(`${ROOT}/cuentas-cobro-factura`,async c=>{
+  const {env,scope,request,actor}=partesAdmin(c);
+  if(!esSocio(env,scope)) fail('not_authorized',403);
+  const b=await bodyOf(request,['entidad_id','uso','cuenta_id','iban','activa','version']);
+  const id=textField(b.entidad_id,100,true),uso=choice(b.uso,cuentaUsos,'uso'),qid=uuid(b.cuenta_id);
+  const e=await entity(env.DB,id);
+  if(e.tipo==='promotores') fail('cuenta_cobro_incompatible');
+  const q=await env.DB.prepare('SELECT id FROM g_cuentas WHERE id=? AND entidad_id=? AND moneda=?').bind(qid,id,'EUR').first();
+  if(!q||typeof b.activa!=='boolean') fail('cuenta_cobro_incompatible');
+  const old=await env.DB.prepare('SELECT * FROM g_factura_cuentas_cobro WHERE entidad_id=? AND uso=?').bind(id,uso).first();
+  if(b.version!==(old?.version??0)) fail('version_desactualizada',409);
+  const iban=b.iban==null&&old?.cuenta_id===qid?old.iban:ibanNormal(b.iban);
+  const now=new Date().toISOString();
+  const stmt=old?
+    env.DB.prepare('UPDATE OR IGNORE g_factura_cuentas_cobro SET cuenta_id=?,iban=?,activa=?,version=version+1 WHERE entidad_id=? AND uso=? AND version=?').bind(qid,iban,+b.activa,id,uso,old.version):
+    env.DB.prepare('INSERT OR IGNORE INTO g_factura_cuentas_cobro(entidad_id,uso,cuenta_id,iban,activa) VALUES(?,?,?,?,?)').bind(id,uso,qid,iban,+b.activa);
+  const result=await env.DB.batch([stmt,audit(env.DB,'cuenta_cobro_configurada',id,actor,now,{uso,cuenta_id:qid,activa:b.activa},true)]);
+  if(!result[0].meta.changes) fail('cuenta_cobro_conflicto',409);
+  return json({ok:true},200,NO_STORE);
+});
 function queryScope(url) { return scopeOf(Object.fromEntries(url.searchParams)); }
 
 // Catálogo de planificación independiente de la emisión bloqueada. ALQ/VEH son
@@ -178,13 +250,17 @@ fiscal.post(`${ROOT}/series-factura`,async c=>{
 fiscal.post(`${ROOT}/borradores-factura/vista-previa`,async c=>{
   const {env,scope,request}=partesAdmin(c);
   if(!esSocio(env,scope)) fail('not_authorized',403);
-  const b=await bodyOf(request,FIELDS);
+  const b=await bodyOf(request,[...FIELDS,'cuenta_cobro','pago_transferencia','borrador_id','borrador_version']);
   if(b.origen!=='borrador'||b.tipo!=='emitida'||b.estado!=='borrador'||b.numero!=null) fail('vista_solo_borrador');
   const item=normalizeInvoice(b);
   // Una vista previa tampoco reescribe una ficha antigua ya archivada.
   await linkedRecords(env.DB,item,null,false);
   const e=await entity(env.DB,item.entidad_id);
-  return json({item,emisor:{nombre:e.nombre,nif:e.nif,direccion:e.direccion}},200,NO_STORE);
+  const old=b.borrador_id?await invoice(env.DB,b.borrador_id):null;
+  if(old&&old.version!==b.borrador_version) fail('version_desactualizada',409);
+  const pick=cuentaChoice(b.cuenta_cobro,item), transfer=modoTransferencia(b.pago_transferencia,item,!!pick);
+  const bank=await resolveCuenta(env.DB,item,pick,old);
+  return json({item:{...item,cuenta_cobro:bank,pago_transferencia:+transfer},emisor:{nombre:e.nombre,nif:e.nif,direccion:e.direccion}},200,NO_STORE);
 });
 
 fiscal.get(`${ROOT}/facturas`, async (c) => {
@@ -205,24 +281,27 @@ fiscal.get(`${ROOT}/facturas`, async (c) => {
 fiscal.get(`${ROOT}/facturas/:id`, async (c) => {
   const { env, scope } = partesAdmin(c);
   if (!esSocio(env, scope)) throw new HttpError(403, 'not_authorized');
-  return json({ item: fromRow(await invoice(env.DB, c.req.param('id'))) }, 200, NO_STORE);
+  return json({ item: detalle(await invoice(env.DB, c.req.param('id'))) }, 200, NO_STORE);
 });
 fiscal.post(`${ROOT}/facturas`, async (c) => {
   const { env, scope, actor, request } = partesAdmin(c);
   if (!esSocio(env, scope)) throw new HttpError(403, 'not_authorized');
-  const result = await create(env.DB, await bodyOf(request, ['id', ...FIELDS]), actor);
+  const result = await create(env.DB, await bodyOf(request, ['id', ...FIELDS,'cuenta_cobro','pago_transferencia']), actor);
   return json({ item: result.item }, result.status, NO_STORE);
 });
 fiscal.patch(`${ROOT}/facturas/:id`, async (c) => {
   const { env, scope, actor, request } = partesAdmin(c);
   if (!esSocio(env, scope)) throw new HttpError(403, 'not_authorized');
-  const old = await invoice(env.DB, c.req.param('id')), b = await bodyOf(request, ['version', ...FIELDS]);
+  const old = await invoice(env.DB, c.req.param('id')), b = await bodyOf(request, ['version', ...FIELDS,'cuenta_cobro','pago_transferencia']);
   if (old.estado === 'validada') fail('factura_inmutable', 409);
   if (old.version !== versionOf(b.version)) fail('version_desactualizada', 409);
   const next = normalizeInvoice({ ...fromRow(old), ...b });
   await linkedRecords(env.DB, next, old);
   if (old.correccion_de) assertSameIdentity(old, next);
-  const now = new Date().toISOString(), fields = { ...valuesOf(next), external_key: await externalKey(next), updated_at: now, updated_by: actor };
+  const saved=cuentaSnapshot(old), pick=Object.hasOwn(b,'cuenta_cobro')?b.cuenta_cobro:saved?{uso:saved.uso,version:saved.version}:null;
+  const transfer=modoTransferencia(b.pago_transferencia??(Object.hasOwn(b,'cuenta_cobro')?undefined:!!old.pago_transferencia),next,!!pick);
+  const bank=await resolveCuenta(env.DB,next,cuentaChoice(pick,next),old);
+  const now = new Date().toISOString(), fields = { ...valuesOf(next), cuenta_cobro_json:bank?canonical(bank):null, pago_transferencia:+transfer, external_key: await externalKey(next), updated_at: now, updated_by: actor };
   try {
     const results = await env.DB.batch([
       env.DB.prepare(`UPDATE g_facturas SET ${Object.keys(fields).map((k) => `${k}=?`).join(',')},version=version+1 WHERE id=? AND version=?`).bind(...Object.values(fields), old.id, old.version),
@@ -230,7 +309,7 @@ fiscal.patch(`${ROOT}/facturas/:id`, async (c) => {
     ]);
     if (!results[0].meta.changes) fail('version_desactualizada', 409);
   } catch (e) { normalizeError(e); }
-  return json({ item: fromRow(await invoice(env.DB, old.id)) }, 200, NO_STORE);
+  return json({ item: detalle(await invoice(env.DB, old.id)) }, 200, NO_STORE);
 });
 fiscal.post(`${ROOT}/facturas/:id/validar`, async (c) => {
   const { env, scope, actor, request } = partesAdmin(c);
@@ -270,7 +349,7 @@ fiscal.post(`${ROOT}/facturas/:id/corregir`, async (c) => {
   if (old.estado !== 'validada') fail('corregir_solo_validada', 409);
   if (old.version !== versionOf(b.version)) fail('version_desactualizada', 409);
   textField(b.motivo, 2000, true);
-  const { snapshot, documentos_count, ...data } = fromRow(old);
+  const { snapshot, documentos_count, pago_transferencia, ...data } = fromRow(old);
   const result = await create(env.DB, { ...data, ...b, estado: 'registrada' }, actor, old);
   return json({ item: result.item, aviso: 'Corrección del registro interno; no emite una factura rectificativa. La revisión anterior sigue en cifras hasta validar esta corrección.' }, result.status, NO_STORE);
 });
