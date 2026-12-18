@@ -29,3 +29,17 @@ No cambia registros previos, ni contadores, ni movimientos, ni despliega emisió
 `node --test test/facturas-numeracion.test.js test/fiscal.test.js`. Para
 ver el flujo completo sin cuentas reales, usar `scripts/preview-gestion.mjs`
 con el panel construido.
+
+## Clientes y proveedores
+
+La migración 0074 completa el catálogo externo compartido con Compras. Aplicar
+después de 0073 y antes del Worker y panel nuevos. Las fichas anteriores quedan
+«Sin clasificar» y se pueden reutilizar o clasificar explícitamente. Compras y
+las facturas recibidas ofrecen proveedores; las emitidas ofrecen clientes.
+Una ficha marcada «Ambos» está disponible en las dos listas.
+
+Al elegir otra ficha se copian razón social, NIF y domicilio fiscal a esa factura.
+No se cambian automáticamente los datos guardados al editar/reabrir una factura.
+Las fichas permiten persona y teléfono de contacto opcionales, que no se copian
+ni muestran en las facturas. Para no romper los nombres históricos, la edición
+de ficha conserva su razón social; permite corregir rol, NIF, domicilio y contacto.

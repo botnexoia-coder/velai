@@ -16,3 +16,10 @@
 .fiscal-series-controls{margin:12px 0}
 .fiscal-series-controls>button{justify-self:start}
 .fiscal-series-next{display:block;margin-top:5px;font-variant-numeric:tabular-nums}
+
+.fiscal-company-picker,.fiscal-company-catalog{display:grid;gap:12px}
+.fiscal-company-picker{padding:12px 0}
+.fiscal-company-picker .g-buyers>label{min-width:0}
+.fiscal-company-list{overflow:auto}
+.fiscal-company-list table{width:100%;min-width:660px;border-collapse:collapse;text-align:left;font-size:.88rem}
+.fiscal-company-list th,.fiscal-company-list td{padding:9px 10px;border-bottom:1px solid var(--border,#dedad5);vertical-align:top}

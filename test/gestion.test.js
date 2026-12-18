@@ -1179,3 +1179,27 @@ test('migración 0064 conserva préstamos con devoluciones, documentos, movimien
  assert.equal((await operar(await solicitud(60000),'aprobar')).item.estado,'aprobado');
  await assert.rejects(operar(await solicitud(1),'aprobar'),error(409,'equipo_limite_persona'));
 });
+
+test('fichas de terceros: alta y edición explícitas, roles, contacto privado y duplicados sin sobreescribir',async(t)=>{
+ const {api,call,contar}=await fixture(t);
+ const auditCount=await contar('g_auditoria');
+ const id=nuevo();
+ const ficha={id,nombre:'Tercero de demostración',rol:'cliente',nif:'QA-0123',direccion:'Domicilio ficticio 12',contacto_nombre:'Persona de ejemplo',contacto_telefono:'+34 000 000 000'};
+ const {item}=await api('gestion/terceros','POST',ficha);
+ assert.deepEqual(item,{...ficha,nif:'QA0123',version:1});
+ assert.deepEqual((await api('gestion/terceros','POST',ficha)).item,item);
+ assert.deepEqual((await api('gestion/terceros','POST',{id:nuevo(),nombre:ficha.nombre})).item,item);
+ await assert.rejects(call('gestion/terceros','POST',{...ficha,id:nuevo(),rol:'proveedor'}),error(409,'empresa_ya_en_catalogo'));
+ await assert.rejects(call('gestion/terceros','POST',{...ficha,id:nuevo(),nombre:'Duplicada de demostración'}),error(409,'empresa_nif_duplicado'));
+ assert.equal(await contar('g_auditoria'),auditCount+1);
+ const changed=(await api(`gestion/terceros/${id}`,'PATCH',{version:1,rol:'ambos',contacto_telefono:null})).item;
+ assert.equal(changed.rol,'ambos');
+ assert.equal(changed.contacto_telefono,null);
+ assert.equal(changed.contacto_nombre,ficha.contacto_nombre);
+ assert.equal(changed.version,2);
+ await assert.rejects(call(`gestion/terceros/${id}`,'PATCH',{version:1,rol:'proveedor'}),error(409,'version_conflicto'));
+ const {items}=await api('gestion/terceros');
+ assert.equal(items.find(i=>i.nombre==='Proveedor ejemplo').rol,'sin_clasificar');
+ assert.deepEqual(items.find(i=>i.id===id),changed);
+ assert.equal(await contar('g_auditoria'),auditCount+2);
+});

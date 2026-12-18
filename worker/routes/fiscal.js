@@ -34,10 +34,11 @@ async function invoice(db, id) {
   if (!result) fail('factura_no_encontrada', 404);
   return result;
 }
-async function linkedRecords(db, item) {
+async function linkedRecords(db, item, existing = null, validateRole = true) {
   await entity(db, item.entidad_id);
   await validateDraftSeries(db,item);
-  await empresaDeCatalogo(db,item.contraparte_nombre);
+  const changedParty=!existing||existing.tipo!==item.tipo||existing.contraparte_nombre?.toLocaleLowerCase('es')!==item.contraparte_nombre?.toLocaleLowerCase('es');
+  await empresaDeCatalogo(db,item.contraparte_nombre,validateRole&&changedParty?(item.tipo==='emitida'?'cliente':'proveedor'):null);
   if (item.compra_id) {
     const purchase = await db.prepare('SELECT entidad_id,moneda,vehiculo_id FROM g_compras WHERE id=?').bind(item.compra_id).first();
     if (!purchase || item.tipo !== 'recibida' || purchase.entidad_id !== item.entidad_id || purchase.moneda !== item.moneda) fail('compra_incompatible');
@@ -70,7 +71,7 @@ async function create(db, b, actor, correction = null) {
     if (previous.request_hash !== request_hash) fail('id_reutilizado', 409);
     return { item: fromRow(await invoice(db, id)), status: 200 };
   }
-  await linkedRecords(db, item);
+  await linkedRecords(db, item, correction);
   if (correction) assertSameIdentity(correction, item);
   const now = new Date().toISOString(), record = { id, ...valuesOf(item), iva_deducible: 0, root_id: correction?.root_id ?? id,
     correccion_de: correction?.id ?? null, motivo_correccion: correction ? textField(b.motivo, 2000, true) : null,
@@ -135,17 +136,15 @@ async function candidatesOf(db,id,year,series) {
   const start=new Map(counters.map(r=>[r.familia,r.ultimo]));
   // Sólo lectura orientativa. Documentos no registrados no cuentan. No se asigna
   // nada a partir de este máximo, ni se altera la ruta de emisión o el contador.
-  const recorded=(await db.prepare(`WITH originales AS (
-      SELECT upper(trim(numero)) AS n FROM g_facturas
-      WHERE entidad_id=? AND tipo='emitida' AND origen='externa' AND numero IS NOT NULL AND substr(fecha_emision,1,4)=?
-    ), partes AS (
+  const recorded=(await db.prepare(`SELECT prefijo, MAX(CAST(consecutivo AS INTEGER)) AS ultimo FROM (
       SELECT substr(n,1,instr(n,'-')-1) AS prefijo,
         substr(n,instr(n,'-')+1,4) AS ejercicio,
         substr(n,instr(n,'-')+5,1) AS guion,
-        substr(n,instr(n,'-')+6) AS consecutivo FROM originales
-    )
-    SELECT prefijo, MAX(CAST(consecutivo AS INTEGER)) AS ultimo FROM partes
-    WHERE ejercicio=? AND guion='-' AND length(consecutivo)>=3 AND consecutivo NOT GLOB '*[^0-9]*'
+        substr(n,instr(n,'-')+6) AS consecutivo FROM (
+          SELECT upper(trim(numero)) AS n FROM g_facturas
+          WHERE entidad_id=? AND tipo='emitida' AND origen='externa' AND numero IS NOT NULL AND substr(fecha_emision,1,4)=?
+        )
+    ) WHERE ejercicio=? AND guion='-' AND length(consecutivo)>=3 AND consecutivo NOT GLOB '*[^0-9]*'
     GROUP BY prefijo`).bind(id,String(year),String(year)).all()).results;
   for (const row of recorded) if (row.prefijo!=='PR') start.set(row.prefijo,Math.max(start.get(row.prefijo)??0,row.ultimo));
   return series.map(row=>{
@@ -182,7 +181,8 @@ fiscal.post(`${ROOT}/borradores-factura/vista-previa`,async c=>{
   const b=await bodyOf(request,FIELDS);
   if(b.origen!=='borrador'||b.tipo!=='emitida'||b.estado!=='borrador'||b.numero!=null) fail('vista_solo_borrador');
   const item=normalizeInvoice(b);
-  await linkedRecords(env.DB,item);
+  // Una vista previa tampoco reescribe una ficha antigua ya archivada.
+  await linkedRecords(env.DB,item,null,false);
   const e=await entity(env.DB,item.entidad_id);
   return json({item,emisor:{nombre:e.nombre,nif:e.nif,direccion:e.direccion}},200,NO_STORE);
 });
@@ -220,7 +220,7 @@ fiscal.patch(`${ROOT}/facturas/:id`, async (c) => {
   if (old.estado === 'validada') fail('factura_inmutable', 409);
   if (old.version !== versionOf(b.version)) fail('version_desactualizada', 409);
   const next = normalizeInvoice({ ...fromRow(old), ...b });
-  await linkedRecords(env.DB, next);
+  await linkedRecords(env.DB, next, old);
   if (old.correccion_de) assertSameIdentity(old, next);
   const now = new Date().toISOString(), fields = { ...valuesOf(next), external_key: await externalKey(next), updated_at: now, updated_by: actor };
   try {

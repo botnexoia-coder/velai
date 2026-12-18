@@ -9,7 +9,16 @@ const E='00000000-0000-4000-8000-000000000001',F='00000000-0000-4000-8000-000000
 const factura:Factura={id:F,entidad_id:E,moneda:'EUR',negocio:'velai',tipo:'recibida',estado:'registrada',origen:'externa',clase:'ordinaria',tratamiento_fiscal:'general',contraparte_nombre:'Proveedor de ejemplo',contraparte_nif:'NIF-EJEMPLO',contraparte_direccion:'Domicilio de ejemplo',numero:'ORIGINAL-1',fecha_emision:'2026-10-09',fecha_operacion:'2026-10-09',fecha_recepcion:'2026-10-09',compra_id:null,proveedor_emision:null,nota:null,nota_fiscal:null,rectifica_id:null,correccion_de:null,motivo_correccion:null,base:10000,iva:2100,retencion:0,total:12100,iva_deducible:0,lineas:[{descripcion:'Servicio de prueba',cantidad:'1',precio_unitario:10000,descuento:0,iva_bp:2100,retencion_bp:0,base:10000,iva:2100,retencion:0,total:12100}],documentos_count:1,originales_count:1,version:2,revision:null,snapshot:null};
 function mount({path='/facturacion',item=factura,socio=true,failFirst=false,active=true}={}){
  const calls:{path:string;method:string;body?:Record<string,unknown>}[]=[];let writes=0;let saved=item;
+ const terceros=[
+  {id:'c',nombre:'Cliente de demostración',rol:'cliente',nif:'QA111',direccion:'Domicilio cliente',contacto_nombre:'Contacto que no sale',contacto_telefono:'99999',version:1},
+  {id:'p',nombre:'Proveedor de demostración',rol:'proveedor',nif:'QA222',direccion:'Domicilio proveedor',contacto_nombre:'',contacto_telefono:'',version:1},
+  {id:'v',nombre:'Empresa antigua',rol:'sin_clasificar',nif:'',direccion:'',contacto_nombre:'',contacto_telefono:'',version:1},
+ ];
  vi.stubGlobal('fetch',vi.fn(async(input:string,init?:RequestInit)=>{const u=new URL(String(input),'https://panel.test'),method=init?.method||'GET',body=init?.body?JSON.parse(String(init.body)):undefined;calls.push({path:u.pathname+u.search,method,body});
+ if(u.pathname.endsWith('/terceros')){
+  if(method==='POST'){const item={...body,version:1};terceros.push(item as typeof terceros[number]);return Response.json({item});}
+  return Response.json({items:terceros});
+ }
  if(u.pathname.endsWith('/vista-previa'))return Response.json({item:{
    ...saved,...body,base:50000,iva:10500,retencion:0,total:60500,lineas:[{...factura.lineas[0],...body.lineas[0],base:50000,iva:10500,total:60500}],
   },emisor:{nombre:'Velai demo',nif:null,direccion:null}});
@@ -72,4 +81,61 @@ it('imprime la vista previa sin guardar ni generar PR y mantiene la serie al gua
   expect(await reopened.findByText('ALQ-2027-001')).toBeInTheDocument();
   expect(calls.filter(c=>c.method!=='GET')).toHaveLength(2);
  }finally{print.mockRestore();}
+});
+it('selecciona clientes o proveedores por rol, copia ficha al elegir y limpia campos al quitarla',async()=>{
+ const {user}=mount();
+ await user.click(await screen.findByRole('button',{name:'Preparar borrador'}));
+ const editor=within(screen.getByRole('dialog',{name:'Preparar borrador'}));
+ const client=editor.getByRole('combobox',{name:'Cliente'});
+ await editor.findByRole('option',{name:'Cliente de demostración'});
+ expect(editor.queryByRole('option',{name:'Proveedor de demostración'})).not.toBeInTheDocument();
+ expect(editor.getByRole('option',{name:'Empresa antigua'})).toBeInTheDocument();
+ await user.selectOptions(client,'Cliente de demostración');
+ expect(editor.getByLabelText('NIF o identificación fiscal')).toHaveValue('QA111');
+ expect(editor.getByLabelText('Domicilio fiscal')).toHaveValue('Domicilio cliente');
+ expect(editor.queryByText('Contacto que no sale')).not.toBeInTheDocument();
+ await user.selectOptions(client,'');
+ expect(editor.getByLabelText('NIF o identificación fiscal')).toHaveValue('');
+ expect(editor.getByLabelText('Domicilio fiscal')).toHaveValue('');
+ await user.selectOptions(editor.getByLabelText('Tipo de factura'),'recibida');
+ expect(editor.getByRole('combobox',{name:'Proveedor'})).toBeInTheDocument();
+ expect(editor.getByRole('option',{name:'Proveedor de demostración'})).toBeInTheDocument();
+ expect(editor.queryByRole('option',{name:'Cliente de demostración'})).not.toBeInTheDocument();
+});
+
+it('permite dar de alta un cliente desde el borrador y no propaga su contacto a la factura',async()=>{
+ const {user,calls}=mount();
+ await user.click(await screen.findByRole('button',{name:'Preparar borrador'}));
+ const editor=within(screen.getByRole('dialog',{name:'Preparar borrador'}));
+ await user.click(editor.getByRole('button',{name:'Añadir nuevo cliente'}));
+ const ficha=within(screen.getByRole('dialog',{name:'Añadir cliente'}));
+ await user.type(ficha.getByLabelText('Razón social'),'Cliente nuevo local');
+ await user.type(ficha.getByLabelText('NIF o identificación fiscal'),'QA333');
+ await user.type(ficha.getByLabelText('Domicilio fiscal'),'Dirección de muestra');
+ await user.type(ficha.getByLabelText('Persona de contacto (opcional)'),'Contacto de muestra');
+ await user.type(ficha.getByLabelText('Teléfono de contacto (opcional)'),'000000000');
+ await user.click(ficha.getByRole('button',{name:'Guardar ficha'}));
+ await waitFor(()=>expect(editor.getByRole('combobox',{name:'Cliente'})).toHaveValue('Cliente nuevo local'));
+ expect(editor.getByLabelText('NIF o identificación fiscal')).toHaveValue('QA333');
+ expect(editor.getByLabelText('Domicilio fiscal')).toHaveValue('Dirección de muestra');
+ await user.type(editor.getByLabelText('Descripción'),'Servicio de prueba');
+ await user.type(editor.getByLabelText('Precio línea 1 (EUR)'),'500');
+ await user.click(editor.getByRole('button',{name:'Guardar borrador'}));
+ await waitFor(()=>expect(calls.some(c=>c.method==='POST'&&c.path.endsWith('/facturas'))).toBe(true));
+ const newCompany=calls.find(c=>c.method==='POST'&&c.path.endsWith('/terceros'));
+ expect(newCompany?.body).toMatchObject({rol:'cliente',contacto_nombre:'Contacto de muestra',contacto_telefono:'000000000'});
+ const saved=calls.find(c=>c.method==='POST'&&c.path.endsWith('/facturas'));
+ expect(saved?.body).toMatchObject({contraparte_nombre:'Cliente nuevo local',contraparte_nif:'QA333',contraparte_direccion:'Dirección de muestra'});
+ expect(saved?.body).not.toHaveProperty('contacto_nombre');
+ expect(saved?.body).not.toHaveProperty('contacto_telefono');
+});
+
+it('al reabrir no sobreescribe los datos fiscales guardados con los nuevos del catálogo',async()=>{
+ const {user}=mount({path:`/facturacion?factura=${F}`,item:{...factura,contraparte_nombre:'PROVEEDOR DE DEMOSTRACIÓN',contraparte_nif:'ANTERIOR',contraparte_direccion:'Dirección histórica'}});
+ await user.click(await screen.findByRole('button',{name:'Editar registro'}));
+ const editor=within(screen.getByRole('dialog',{name:'Editar registro de factura'}));
+ await editor.findByRole('option',{name:'Proveedor de demostración'});
+ expect(editor.getByRole('combobox',{name:'Proveedor'})).toHaveValue('PROVEEDOR DE DEMOSTRACIÓN');
+ expect(editor.getByLabelText('NIF o identificación fiscal')).toHaveValue('ANTERIOR');
+ expect(editor.getByLabelText('Domicilio fiscal')).toHaveValue('Dirección histórica');
 });

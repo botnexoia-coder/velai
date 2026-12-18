@@ -85,24 +85,70 @@ gestion.get(`${BASE}/catalogos`, async (c) => {
     vehiculos: vehiculosCat.results, viajes: viajesCat.results, categorias_vehiculo: CATEGORIAS_VEHICULO }, 200, NO_STORE);
 });
 
-// Empresas externas: alta explícita, sin duplicar una empresa por mayúsculas.
+// Las altas antiguas con sólo nombre conservan su compatibilidad. La ficha nueva
+// clasifica la contraparte explícitamente y no edita facturas ni compras históricas.
+const TERCEROS_CAMPOS='id,nombre,rol,nif,direccion,version,contacto_nombre,contacto_telefono';
+const TERCEROS_ROLES=['cliente','proveedor','ambos','sin_clasificar'];
+function terceroMetadata(b,old=null) {
+ const rol=b.rol===undefined?(old?.rol??'sin_clasificar'):enumValor(b.rol,TERCEROS_ROLES,'rol_empresa_invalido');
+ const tax=b.nif===undefined?old?.nif??null:texto(b.nif,50,'nif_invalido',{opcional:true});
+ const nif=tax?.replace(/[. -]/g,'').toUpperCase()??null;
+ if(nif!=null&&!/^[A-Z0-9]{1,50}$/.test(nif)) fail('nif_invalido');
+ const contacto_nombre=b.contacto_nombre===undefined?old?.contacto_nombre??null:texto(b.contacto_nombre,120,'contacto_nombre_invalido',{opcional:true});
+ const contacto_telefono=b.contacto_telefono===undefined?old?.contacto_telefono??null:texto(b.contacto_telefono,32,'contacto_telefono_invalido',{opcional:true});
+ if(contacto_telefono&&(!/^[+0-9.() /-]+$/.test(contacto_telefono)||contacto_telefono.replace(/[^0-9]/g,'').length<5)) fail('contacto_telefono_invalido');
+ return {rol,nif,direccion:b.direccion===undefined?old?.direccion??null:texto(b.direccion,500,'direccion_invalida',{opcional:true}),contacto_nombre,contacto_telefono};
+}
+function terceroError(err) {
+ if(String(err?.message||err).includes('g_terceros.nif')) fail('empresa_nif_duplicado',409);
+ throw err;
+}
 gestion.get(`${BASE}/terceros`, async(c)=>{
  const {env}=abrir(c);
- return json({items:(await env.DB.prepare('SELECT id,nombre FROM g_terceros ORDER BY nombre COLLATE NOCASE,id').all()).results},200,NO_STORE);
+ return json({items:(await env.DB.prepare(`SELECT ${TERCEROS_CAMPOS} FROM g_terceros ORDER BY nombre COLLATE NOCASE,id`).all()).results},200,NO_STORE);
 });
 gestion.post(`${BASE}/terceros`, async(c)=>{
  const {env,request,actor,now}=abrir(c),b=await bodyOf(request);
- soloCampos(b,['id','nombre']);
- const id=uuid(b.id),nombre=texto(b.nombre,160,'nombre_invalido');
- const previous=await env.DB.prepare('SELECT id,nombre FROM g_terceros WHERE id=?').bind(id).first();
- if(previous&&previous.nombre.toLocaleLowerCase('es')!==nombre.toLocaleLowerCase('es')) throw new HttpError(409,'idempotencia_conflicto');
- if(previous) return json({item:previous},200,NO_STORE);
- const results=await env.DB.batch([
-  env.DB.prepare('INSERT INTO g_terceros(id,nombre,created_by,created_at) VALUES(?,?,?,?) ON CONFLICT(nombre) DO NOTHING').bind(id,nombre,actor,now),
-  auditoria(env,{actor,accion:'empresa_alta',objeto_tipo:'tercero',objeto_id:id,detalle:{nombre},now,si:{sql:'SELECT 1 WHERE changes()>0',args:[]}}),
- ]);
- const item=await env.DB.prepare('SELECT id,nombre FROM g_terceros WHERE nombre=? COLLATE NOCASE').bind(nombre).first();
+ soloCampos(b,['id','nombre','rol','nif','direccion','contacto_nombre','contacto_telefono']);
+ const id=uuid(b.id),nombre=texto(b.nombre,160,'nombre_invalido'),metadata=terceroMetadata(b);
+ const conFicha=['rol','nif','direccion','contacto_nombre','contacto_telefono'].some(key=>b[key]!==undefined);
+ const mismosDatos=item=>['rol','nif','direccion','contacto_nombre','contacto_telefono'].every(key=>item[key]===metadata[key]);
+ const previous=await env.DB.prepare(`SELECT ${TERCEROS_CAMPOS} FROM g_terceros WHERE id=?`).bind(id).first();
+ if(previous){
+  if(previous.nombre.toLocaleLowerCase('es')!==nombre.toLocaleLowerCase('es')||(conFicha&&!mismosDatos(previous))) fail('idempotencia_conflicto',409);
+  return json({item:previous},200,NO_STORE);
+ }
+ let results;
+ try{
+  results=await env.DB.batch([
+   env.DB.prepare('INSERT INTO g_terceros(id,nombre,rol,nif,direccion,contacto_nombre,contacto_telefono,created_by,created_at) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING').bind(id,nombre,metadata.rol,metadata.nif,metadata.direccion,metadata.contacto_nombre,metadata.contacto_telefono,actor,now),
+   auditoria(env,{actor,accion:'empresa_alta',objeto_tipo:'tercero',objeto_id:id,detalle:{nombre,rol:metadata.rol},now,si:{sql:'SELECT 1 WHERE changes()>0',args:[]}}),
+  ]);
+ }catch(err){terceroError(err);}
+ const item=await env.DB.prepare(`SELECT ${TERCEROS_CAMPOS} FROM g_terceros WHERE nombre=? COLLATE NOCASE`).bind(nombre).first();
+ if(!item) {
+  if(metadata.nif&&await env.DB.prepare('SELECT id FROM g_terceros WHERE nif=?').bind(metadata.nif).first()) fail('empresa_nif_duplicado',409);
+  fail('idempotencia_conflicto',409);
+ }
+ if(conFicha&&!mismosDatos(item)) fail('empresa_ya_en_catalogo',409);
  return json({item},results[0].meta.changes?201:200,NO_STORE);
+});
+gestion.patch(`${BASE}/terceros/:id`,async c=>{
+ const {env,request,actor,now}=abrir(c),b=await bodyOf(request);
+ soloCampos(b,['version','rol','nif','direccion','contacto_nombre','contacto_telefono']);
+ const id=idRuta(c),old=await fila(env,'g_terceros',id),version=versionDe(b);
+ if(old.version!==version) fail('version_conflicto',409);
+ const {rol,nif,direccion,contacto_nombre,contacto_telefono}=terceroMetadata(b,old);
+ let result;
+ try{
+  result=await env.DB.batch([
+   env.DB.prepare('UPDATE g_terceros SET rol=?,nif=?,direccion=?,contacto_nombre=?,contacto_telefono=?,version=version+1 WHERE id=? AND version=?').bind(rol,nif,direccion,contacto_nombre,contacto_telefono,id,version),
+   auditoria(env,{actor,accion:'empresa_ficha_editada',objeto_tipo:'tercero',objeto_id:id,detalle:{rol,version_anterior:version},now,si:{sql:'SELECT 1 WHERE changes()>0',args:[]}}),
+  ]);
+ }catch(err){terceroError(err);}
+ if(!result[0].meta.changes) fail('version_conflicto',409);
+ const item=await env.DB.prepare(`SELECT ${TERCEROS_CAMPOS} FROM g_terceros WHERE id=?`).bind(id).first();
+ return json({item},200,NO_STORE);
 });
 
 // ── Entidades ────────────────────────────────────────────────────────────────

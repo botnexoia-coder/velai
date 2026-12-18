@@ -9,6 +9,7 @@ import { fiscal } from '../worker/routes/fiscal.js';
 import { digest, fromRow } from '../worker/fiscal.js';
 import { ejercicioDe, numeroDe, serieDe, familiaDe, reservarNumero, insertarNumerado, errorNumeracion, SECUENCIA_MAX } from '../worker/facturas-numeracion.js';
 import { sqliteD1 } from './helpers/sqlite-d1.js';
+import { readOnlyEnv } from '../worker/mobile-preview.js';
 
 // Zona horaria deliberadamente lejos de UTC: un ejercicio calculado con Date se movería.
 process.env.TZ = 'Pacific/Kiritimati';
@@ -296,7 +297,7 @@ test('las rutas de numeración cierran a no socios antes de D1', async (t) => {
 });
 
 test('series de borrador: próximos orientativos separados por emisor, año y serie; sólo originales con formato reconocido', async t=>{
-  const {api,alta,contadores}=await fixture(t);
+  const {api,alta,contadores,env}=await fixture(t);
   const external=(numero,fecha_emision,entidad_id=E1)=>{
     return alta({numero,fecha_emision,entidad_id,estado:'registrada',origen:'externa'});
   };
@@ -316,6 +317,11 @@ test('series de borrador: próximos orientativos separados por emisor, año y se
   assert.equal((await list(E1,2027)).items.find(s=>s.prefijo==='ALQ').siguiente,'ALQ-2027-001');
   assert.equal((await list(E1,1999)).status,400);
   assert.deepEqual(await contadores(),[]);
+  const original=env.DB;
+  try {
+    env.DB=readOnlyEnv({...env}).DB;
+    assert.deepEqual(await list(),first);
+  } finally {env.DB=original;}
 });
 
 test('vista previa calcula pero no escribe; reabrir borrador guarda sólo serie y no habilita emisión ni pruebas PR',async t=>{
@@ -360,4 +366,21 @@ test('alta de serie explícita: valida y evita duplicados; la opción sólo apar
   assert.equal((await list(E2)).some(s=>s.prefijo==='B'),false);
   assert.equal(await count('g_fiscal_eventos',"tipo='serie_borrador_alta'"),1);
   assert.deepEqual(await contadores(),[]);
+});
+
+test('el rol se aplica a una contraparte nueva; cambiar el catálogo no reescribe los datos de una factura guardada',async t=>{
+ const {DB,api,alta}=await fixture(t);
+ await DB.prepare('UPDATE g_terceros SET rol=?,nif=?,direccion=?,contacto_nombre=?,contacto_telefono=? WHERE nombre=?')
+  .bind('cliente','QA01','Dirección nueva','Persona ficticia','00000','Cliente ficticio').run();
+ const newBill=borrador({tipo:'recibida'});
+ assert.equal((await api('facturas','POST',newBill)).error,'empresa_rol_incompatible');
+ const draft=await alta({contraparte_nif:'QA01',contraparte_direccion:'Dirección original'});
+ await DB.prepare('UPDATE g_terceros SET rol=?,nif=?,direccion=? WHERE nombre=?').bind('proveedor','QA02','Dirección cambiada','Cliente ficticio').run();
+ const persisted=(await api(`facturas/${draft.id}`)).item;
+ assert.equal(persisted.contraparte_nif,'QA01');
+ assert.equal(persisted.contraparte_direccion,'Dirección original');
+ assert.equal(persisted.contacto_nombre,undefined);
+ assert.equal(persisted.contacto_telefono,undefined);
+ assert.equal((await api(`facturas/${draft.id}`,'PATCH',{version:1,nota:'Edición explícita sin cambiar contraparte'})).status,200);
+ assert.equal((await api('facturas','POST',borrador())).error,'empresa_rol_incompatible');
 });
