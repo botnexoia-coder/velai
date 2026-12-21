@@ -207,8 +207,8 @@ it('registra el PDF auténtico ya emitido en el mismo borrador con dos fechas, s
  await user.click(d.getByRole('button',{name:'Registrar original externo'}));
  await screen.findByRole('dialog',{name:'Factura ALQ-2026-003'});
  const writes=calls.filter(c=>c.method!=='GET');expect(writes).toHaveLength(2);
- expect(writes[0].path).toBe('/api/admin/gestion/documentos');expect(writes[0].body).toMatchObject({tipo:'factura',objeto_id:F,clase:'factura',nombre:'original.pdf'});
- expect(writes[1].path).toBe(`/api/admin/gestion/facturas/${F}/registrar-original`);
- expect(writes[1].body).toMatchObject({documento_id:writes[0].body?.id,version:factura.version,numero:'ALQ-2026-003',fecha_emision:'2026-10-12',fecha_operacion:'2026-10-09',confirmado:true});
+ expect(writes[0]!.path).toBe('/api/admin/gestion/documentos');expect(writes[0]!.body).toMatchObject({tipo:'factura',objeto_id:F,clase:'factura',nombre:'original.pdf'});
+ expect(writes[1]!.path).toBe(`/api/admin/gestion/facturas/${F}/registrar-original`);
+ expect(writes[1]!.body).toMatchObject({documento_id:writes[0]!.body?.id,version:factura.version,numero:'ALQ-2026-003',fecha_emision:'2026-10-12',fecha_operacion:'2026-10-09',confirmado:true});
  expect(screen.queryByRole('button',{name:'Registrar factura definitiva'})).not.toBeInTheDocument();
 });
