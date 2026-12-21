@@ -301,7 +301,8 @@ fiscal.get(`${ROOT}/facturas`, async (c) => {
 fiscal.get(`${ROOT}/facturas/:id`, async (c) => {
   const { env, scope } = partesAdmin(c);
   if (!esSocio(env, scope)) throw new HttpError(403, 'not_authorized');
-  return json({ item: {...detalle(await invoice(env.DB, c.req.param('id'))), emision_nativa_disponible: nativeEnabled(env)} }, 200, NO_STORE);
+  const item=detalle(await invoice(env.DB,c.req.param('id')));
+  return json({ item:{...item,emision_nativa_disponible:nativeEnabled(env)&&item.entidad_id===env.FACTURACION_INTERNA_ENTIDAD} },200,NO_STORE);
 });
 fiscal.post(`${ROOT}/facturas`, async (c) => {
   const { env, scope, actor, request } = partesAdmin(c);
@@ -438,7 +439,7 @@ fiscal.post(`${ROOT}/facturas/:id/corregir`, async (c) => {
 // La configuración se deja apagada por defecto. El usuario confirma fiscalidad y
 // ámbito interno; la fecha civil real nunca viene del navegador.
 export const madridDay = now => new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Madrid'}).format(now);
-const nativeEnabled = (env,now=new Date()) => env.FACTURACION_INTERNA_TRANSITORIA==='uso-propio-revisado' && madridDay(now)<'2028-10-06';
+const nativeEnabled = (env,now=new Date()) => env.FACTURACION_INTERNA_TRANSITORIA==='uso-propio-revisado' && typeof env.FACTURACION_INTERNA_ENTIDAD==='string' && env.FACTURACION_INTERNA_ENTIDAD.length>0 && madridDay(now)<'2028-10-06';
 const nativeOriginal = (db,id)=>db.prepare('SELECT * FROM g_facturas_original_nativo WHERE factura_id=?').bind(id).first();
 fiscal.post(`${ROOT}/facturas/:id/emitir`, async (c) => {
   const { env, scope, actor, request } = partesAdmin(c);
@@ -449,8 +450,9 @@ fiscal.post(`${ROOT}/facturas/:id/emitir`, async (c) => {
   const version=versionOf(b.version);
   const respond=async row=>json({item:detalle(await invoice(env.DB,id)),original:{numero:row.numero,sha256:row.pdf_sha256}},200,NO_STORE);
   const previous=await nativeOriginal(env.DB,id);
-  if(previous){if(previous.version_origen!==version)fail('version_desactualizada',409);return respond(previous);}
+  if(previous){if(previous.entidad_id!==env.FACTURACION_INTERNA_ENTIDAD)fail('emision_fiscal_no_configurada',409);if(previous.version_origen!==version)fail('version_desactualizada',409);return respond(previous);}
   const old=await invoice(env.DB,id),issuer=await entity(env.DB,old.entidad_id),f=fromRow(old);
+  if(old.entidad_id!==env.FACTURACION_INTERNA_ENTIDAD)fail('emision_fiscal_no_configurada',409);
   if(old.version!==version)fail('version_desactualizada',409);
   if(old.origen!=='borrador'||old.estado!=='borrador'||old.tipo!=='emitida'||old.numero||old.clase!=='ordinaria'||!['ALQ','F'].includes(old.serie_borrador)||old.moneda!=='EUR'||old.correccion_de) fail('emision_no_admitida',409);
   if(issuer.tipo!=='sociedad'||issuer.estado!=='activa'||!issuer.nombre?.trim()||!issuer.nif?.trim()||!issuer.direccion?.trim()||/en constituci[oó]n/i.test(issuer.nombre))fail('entidad_fiscal_incompleta',409);

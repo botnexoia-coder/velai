@@ -96,7 +96,8 @@ borrador exportado o una copia PR como si fuera el original legal.
 
 Esta implementación **no es un SIF adaptado ni certificado** y no transmite datos
 a la AEAT. El interruptor de servidor `FACTURACION_INTERNA_TRANSITORIA=uso-propio-revisado`
-solo debe configurarse tras confirmar documentalmente con asesoría la aplicación del
+y `FACTURACION_INTERNA_ENTIDAD` igual al identificador de la única sociedad autorizada
+solo deben configurarse tras confirmar documentalmente con asesoría la aplicación del
 régimen transitorio a este módulo de uso exclusivamente propio, no comercializado
 ni ofrecido a terceros. La ruta cerrará automáticamente antes del 6/10/2028 según
 el plazo vigente para sociedades (revisar cambios regulatorios antes de activar).

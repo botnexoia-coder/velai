@@ -470,6 +470,9 @@ test('emisión interna: original atómico, correlativo por ejercicio, reintento 
  const body={version:a.version,confirmado:true};
  assert.equal((await api(`facturas/${a.id}/emitir`,'POST',body)).status,409);
  env.FACTURACION_INTERNA_TRANSITORIA='uso-propio-revisado';
+ env.FACTURACION_INTERNA_ENTIDAD=E1;
+ const other=await alta({...data,entidad_id:E2});
+ assert.equal((await api(`facturas/${other.id}/emitir`,'POST',{version:other.version,confirmado:true})).status,409);
  assert.equal((await api(`facturas/${a.id}/emitir`,'POST',{version:1,confirmado:false})).status,400);
  assert.equal((await call(`facturas/${a.id}/emitir`,'POST',body,{role:'client',email:'client@test'})).status,403);
  assert.equal((await api(`facturas/${a.id}/emitir`,'POST',{...body,fecha_emision:data.fecha_operacion})).status,400);
