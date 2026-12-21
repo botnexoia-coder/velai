@@ -1,5 +1,6 @@
 // Registro interno: no emite documentos fiscales ni transmite a Hacienda.
 import { Hono } from 'hono';
+import { originalPdf } from '../factura-original-pdf.js';
 import { empresaDeCatalogo } from '../catalogos-financieros.js';
 import { DOC_MAX_BYTES, sha256Hex } from '../gestion-financiera.js';
 import { esSocio, partesAdmin } from '../middleware.js';
@@ -10,8 +11,8 @@ import { ejercicioDe, numeroDe, SECUENCIA_MAX, reservarNumero, insertarNumerado,
 
 export const fiscal = new Hono();
 const ROOT = '/api/admin/gestion';
-const SELECT = `SELECT f.*, (SELECT COUNT(*) FROM g_documentos d WHERE d.tipo='factura' AND d.objeto_id=f.id) AS documentos_count,
-  (SELECT COUNT(*) FROM g_documentos d WHERE d.tipo='factura' AND d.objeto_id=f.id AND d.clase='factura') AS originales_count FROM g_facturas f`;
+const SELECT = `SELECT f.*, (SELECT COUNT(*) FROM g_documentos d WHERE d.tipo='factura' AND d.objeto_id=f.id) + (SELECT COUNT(*) FROM g_facturas_original_nativo n WHERE n.factura_id=f.id) AS documentos_count,
+  (SELECT COUNT(*) FROM g_documentos d WHERE d.tipo='factura' AND d.objeto_id=f.id AND d.clase='factura') + (SELECT COUNT(*) FROM g_facturas_original_nativo n WHERE n.factura_id=f.id) AS originales_count, EXISTS(SELECT 1 FROM g_facturas_original_nativo n WHERE n.factura_id=f.id) AS original_nativo FROM g_facturas f`;
 const FILTER = 'f.entidad_id=? AND f.moneda=? AND COALESCE(f.fecha_operacion,f.fecha_emision) BETWEEN ? AND ?';
 const normalizeError = (e) => {
   for (const code of ['periodo_cerrado', 'periodo_ya_cerrado', 'cierre_desactualizado', 'factura_inmutable', 'cierre_inmutable']) if (e.message.includes(code)) throw new HttpError(409, code);
@@ -300,7 +301,7 @@ fiscal.get(`${ROOT}/facturas`, async (c) => {
 fiscal.get(`${ROOT}/facturas/:id`, async (c) => {
   const { env, scope } = partesAdmin(c);
   if (!esSocio(env, scope)) throw new HttpError(403, 'not_authorized');
-  return json({ item: detalle(await invoice(env.DB, c.req.param('id'))) }, 200, NO_STORE);
+  return json({ item: {...detalle(await invoice(env.DB, c.req.param('id'))), emision_nativa_disponible: nativeEnabled(env)} }, 200, NO_STORE);
 });
 fiscal.post(`${ROOT}/facturas`, async (c) => {
   const { env, scope, actor, request } = partesAdmin(c);
@@ -312,7 +313,7 @@ fiscal.patch(`${ROOT}/facturas/:id`, async (c) => {
   const { env, scope, actor, request } = partesAdmin(c);
   if (!esSocio(env, scope)) throw new HttpError(403, 'not_authorized');
   const old = await invoice(env.DB, c.req.param('id')), b = await bodyOf(request, ['version', ...FIELDS,'cuenta_cobro','pago_transferencia']);
-  if (old.estado === 'validada') fail('factura_inmutable', 409);
+  if (old.estado === 'validada'||old.original_nativo) fail('factura_inmutable', 409);
   if (old.version !== versionOf(b.version)) fail('version_desactualizada', 409);
   const next = normalizeInvoice({ ...fromRow(old), ...b });
   await linkedRecords(env.DB, next, old);
@@ -408,7 +409,8 @@ fiscal.post(`${ROOT}/facturas/:id/validar`, async (c) => {
   if (old.tipo === 'emitida' && iva_deducible !== 0) fail('deduccion_solo_recibidas');
   const revision = textField(b.revision, 2000, true), now = new Date().toISOString();
   const documents = (await env.DB.prepare("SELECT id,sha256,nombre,clase FROM g_documentos WHERE tipo='factura' AND objeto_id=? ORDER BY id").bind(old.id).all()).results;
-  const snapshot = { entidad: { id: issuer.id, nombre: issuer.nombre, nif: issuer.nif, direccion: issuer.direccion, tipo: issuer.tipo }, factura: { ...item, snapshot: null, estado: 'validada', iva_deducible, revision, version: old.version + 1 }, documentos: documents, revisada_por: actor, revisada_en: now };
+  const native = old.original_nativo ? await env.DB.prepare('SELECT snapshot_json,pdf_sha256 FROM g_facturas_original_nativo WHERE factura_id=?').bind(old.id).first() : null;
+  const snapshot = { entidad: native?JSON.parse(native.snapshot_json).emisor:{ id: issuer.id, nombre: issuer.nombre, nif: issuer.nif, direccion: issuer.direccion, tipo: issuer.tipo }, ...(native?{original_nativo_sha256:native.pdf_sha256}:{}), factura: { ...item, snapshot: null, estado: 'validada', iva_deducible, revision, version: old.version + 1 }, documentos: documents, revisada_por: actor, revisada_en: now };
   try {
     const result = await env.DB.batch([
       env.DB.prepare(`UPDATE g_facturas SET estado='validada',iva_deducible=?,revision=?,snapshot_json=?,version=version+1,updated_by=?,updated_at=?
@@ -427,18 +429,79 @@ fiscal.post(`${ROOT}/facturas/:id/corregir`, async (c) => {
   if (old.estado !== 'validada') fail('corregir_solo_validada', 409);
   if (old.version !== versionOf(b.version)) fail('version_desactualizada', 409);
   textField(b.motivo, 2000, true);
+  if(old.original_nativo) fail('factura_inmutable',409);
   const { snapshot, documentos_count, pago_transferencia, ...data } = fromRow(old);
   const result = await create(env.DB, { ...data, ...b, estado: 'registrada' }, actor, old);
   return json({ item: result.item, aviso: 'Corrección del registro interno; no emite una factura rectificativa. La revisión anterior sigue en cifras hasta validar esta corrección.' }, result.status, NO_STORE);
 });
-// ── Numeración: emisión real cerrada, muestras PR ────────────────────────────
-// Emitir de verdad (series F/R) exige un sistema de emisión integrado y verificado.
-// Hasta entonces: 409 incondicional tras la autorización, sin leer ni reservar nada.
-// No hay bandera de entorno ni cuerpo que abra esta puerta.
+// Emisión interna transitoria: no es un sistema SIF adaptado ni comercializable.
+// La configuración se deja apagada por defecto. El usuario confirma fiscalidad y
+// ámbito interno; la fecha civil real nunca viene del navegador.
+export const madridDay = now => new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Madrid'}).format(now);
+const nativeEnabled = (env,now=new Date()) => env.FACTURACION_INTERNA_TRANSITORIA==='uso-propio-revisado' && madridDay(now)<'2028-10-06';
+const nativeOriginal = (db,id)=>db.prepare('SELECT * FROM g_facturas_original_nativo WHERE factura_id=?').bind(id).first();
 fiscal.post(`${ROOT}/facturas/:id/emitir`, async (c) => {
-  const { env, scope } = partesAdmin(c);
+  const { env, scope, actor, request } = partesAdmin(c);
   if (!esSocio(env, scope)) throw new HttpError(403, 'not_authorized');
-  return fail('emision_fiscal_no_configurada', 409);
+  if (!nativeEnabled(env)) fail('emision_fiscal_no_configurada',409);
+  const id=uuid(c.req.param('id')),b=await bodyOf(request,['version','confirmado']);
+  if(b.confirmado!==true)fail('emision_confirmacion_requerida');
+  const version=versionOf(b.version);
+  const respond=async row=>json({item:detalle(await invoice(env.DB,id)),original:{numero:row.numero,sha256:row.pdf_sha256}},200,NO_STORE);
+  const previous=await nativeOriginal(env.DB,id);
+  if(previous){if(previous.version_origen!==version)fail('version_desactualizada',409);return respond(previous);}
+  const old=await invoice(env.DB,id),issuer=await entity(env.DB,old.entidad_id),f=fromRow(old);
+  if(old.version!==version)fail('version_desactualizada',409);
+  if(old.origen!=='borrador'||old.estado!=='borrador'||old.tipo!=='emitida'||old.numero||old.clase!=='ordinaria'||!['ALQ','F'].includes(old.serie_borrador)||old.moneda!=='EUR'||old.correccion_de) fail('emision_no_admitida',409);
+  if(issuer.tipo!=='sociedad'||issuer.estado!=='activa'||!issuer.nombre?.trim()||!issuer.nif?.trim()||!issuer.direccion?.trim()||/en constituci[oó]n/i.test(issuer.nombre))fail('entidad_fiscal_incompleta',409);
+  if(!old.contraparte_nombre||!old.contraparte_nif||!old.contraparte_direccion)fail('original_externo_incompleto',409);
+  if(old.tratamiento_fiscal!=='general'||f.lineas.length>3||f.lineas.some(l=>![400,1000,2100].includes(l.iva_bp)||l.retencion_bp!==0)||f.total<=0)fail('emision_no_admitida',409);
+  const bank=cuentaSnapshot(old);
+  if(old.pago_transferencia&&!bank?.iban)fail('cuenta_cobro_no_disponible',409);
+  if(bank){
+    const cfg=await env.DB.prepare('SELECT * FROM g_factura_cuentas_cobro WHERE entidad_id=? AND uso=? AND activa=1').bind(old.entidad_id,bank.uso).first();
+    if(!cfg||cfg.version!==bank.version||cfg.iban!==bank.iban||!await cuentaCompatible(env.DB,old.entidad_id,bank.uso,cfg.cuenta_id))fail('cuenta_cobro_no_disponible',409);
+    ibanNormal(bank.iban);
+  }
+  const operacion=day(old.fecha_operacion,true);
+  for(let attempt=0;attempt<5;attempt++){
+    const current=new Date(),hoy=madridDay(current),now=current.toISOString();
+    if(!nativeEnabled(env,current))fail('emision_fiscal_no_configurada',409);
+    if(operacion>hoy)fail('original_fecha_invalida');
+    const ejercicio=ejercicioDe(hoy),prefijo=old.serie_borrador;
+    const candidate=(await candidatesOf(env.DB,old.entidad_id,ejercicio,[{prefijo}]))[0]?.siguiente;
+    if(!candidate)fail('secuencia_agotada',409);
+    const secuencia=Number(candidate.split('-').at(-1));
+    const emisor={id:issuer.id,nombre:issuer.nombre,nif:issuer.nif,direccion:issuer.direccion,tipo:issuer.tipo};
+    const payload={emisor,factura:{...f,fecha_emision:hoy,fecha_operacion:operacion,numero:candidate,serie_borrador:null},numero:candidate,fecha_emision:hoy,fecha_operacion:operacion,iban:bank?.iban??null};
+    const pdf=originalPdf(payload),sha=await sha256Hex(new TextEncoder().encode(pdf));
+    const key=await externalKey({...old,origen:'externa',numero:candidate,fecha_emision:hoy});
+    try{
+      await env.DB.batch([
+        env.DB.prepare(`INSERT INTO g_facturas_original_nativo (factura_id,entidad_id,version_origen,version_emisor,prefijo,ejercicio,secuencia,numero,fecha_emision,fecha_operacion,external_key,pdf_base64,pdf_sha256,snapshot_json,actor,created_at)
+          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(id,old.entidad_id,version,issuer.version,prefijo,ejercicio,secuencia,candidate,hoy,operacion,key,btoa(pdf),sha,canonical(payload),actor,now),
+        audit(env.DB,'factura_emitida_interna',id,actor,now,{numero:candidate,fecha_emision:hoy,fecha_operacion:operacion,pdf_sha256:sha,uso_propio_confirmado:true,version_borrador:version})
+      ]);
+      return respond(await nativeOriginal(env.DB,id));
+    }catch(error){
+      const replay=await nativeOriginal(env.DB,id);
+      if(replay&&replay.version_origen===version)return respond(replay);
+      if(/secuencia_desactualizada|UNIQUE constraint failed.*external_key/.test(error.message))continue;
+      if(error.message.includes('serie_fecha_incompatible'))fail('serie_fecha_incompatible',409);
+      if(error.message.includes('version_desactualizada'))fail('version_desactualizada',409);
+      normalizeError(error);
+    }
+  }
+  fail('secuencia_desactualizada',409);
+});
+fiscal.get(`${ROOT}/facturas/:id/original-pdf`,async c=>{
+ const {env,scope}=partesAdmin(c);
+ if(!esSocio(env,scope))fail('not_authorized',403);
+ const row=await nativeOriginal(env.DB,uuid(c.req.param('id')));
+ if(!row)fail('original_pendiente',404);
+ const bytes=Uint8Array.from(atob(row.pdf_base64),x=>x.charCodeAt(0));
+ if(await sha256Hex(bytes)!==row.pdf_sha256)fail('original_pdf_no_disponible',503);
+ return new Response(bytes,{headers:{...NO_STORE,'Content-Type':'application/pdf','Content-Disposition':`attachment; filename="${row.numero}.pdf"`,'X-Content-Type-Options':'nosniff'}});
 });
 // Muestra numerada PR de un borrador de venta: copia congelada de entidad + factura en
 // la versión indicada. Sin validez fiscal (admite entidad incompleta y sin originales),

@@ -91,3 +91,34 @@ El botón no emite una factura nativa y la ruta `/emitir` sigue cerrada. Es nece
 expedir el original usando otro sistema apto para la situación fiscal de la
 sociedad; este registro no sustituye al sistema de emisión. No debe utilizarse un
 borrador exportado o una copia PR como si fuera el original legal.
+
+## Emisión interna transitoria (desactivada por defecto)
+
+Esta implementación **no es un SIF adaptado ni certificado** y no transmite datos
+a la AEAT. El interruptor de servidor `FACTURACION_INTERNA_TRANSITORIA=uso-propio-revisado`
+solo debe configurarse tras confirmar documentalmente con asesoría la aplicación del
+régimen transitorio a este módulo de uso exclusivamente propio, no comercializado
+ni ofrecido a terceros. La ruta cerrará automáticamente antes del 6/10/2028 según
+el plazo vigente para sociedades (revisar cambios regulatorios antes de activar).
+La configuración fiscal de la sociedad debe estar acreditada y marcada activa por
+un responsable; el botón no modifica esa situación. No se convierte NIF provisional
+en definitivo. En todo caso, la fecha de expedición es la fecha efectiva del
+servidor en Madrid; la fecha de operación se conserva por separado.
+
+Admite inicialmente solo F/ALQ, EUR, facturas ordinarias en régimen general, hasta
+tres líneas en una página, IVA 4%, 10% o 21%, sin retención. Quedan fuera
+rectificativas, REBU, inversión, exentas y otros regímenes y series; no se promete
+compatibilidad fiscal general. Los casos con texto que no cabe o caracteres no
+admitidos se rechazan antes de asignar número.
+
+El PDF se conserva en D1 como base64 con SHA-256, junto con los datos congelados,
+dentro del mismo cambio transaccional del borrador y auditoría. El trigger comprueba
+de nuevo el número contra las facturas definitivas ya registradas y valida
+versiones de emisor y borrador; los reintentos tras concurrencia no consumen números
+extra. El original y el registro emitido no se reeditan. La revisión contable
+posterior es distinta de la emisión. Ni emisión ni descarga mueven caja, presentan
+impuestos o envían documentos a destinatarios. El original es recuperable desde
+el detalle incluso si cambia la configuración o se deshabilita la emisión.
+El esquema previo conserva el origen de registros definitivos como `externa`;
+la tabla nativa identifica inequívocamente los originales propios, y el panel
+muestra esa distinción. Debe conservarse y respaldarse D1; no borrar esta tabla.
