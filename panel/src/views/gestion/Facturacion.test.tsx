@@ -7,7 +7,7 @@ import { ConfirmarHost } from '../../components/Confirmar';
 import { Facturacion, parseMinor, type Factura } from './Facturacion';
 const E='00000000-0000-4000-8000-000000000001',F='00000000-0000-4000-8000-000000000002';
 const factura:Factura={id:F,entidad_id:E,moneda:'EUR',negocio:'velai',tipo:'recibida',estado:'registrada',origen:'externa',clase:'ordinaria',tratamiento_fiscal:'general',contraparte_nombre:'Proveedor de ejemplo',contraparte_nif:'NIF-EJEMPLO',contraparte_direccion:'Domicilio de ejemplo',numero:'ORIGINAL-1',fecha_emision:'2026-10-09',fecha_operacion:'2026-10-09',fecha_recepcion:'2026-10-09',compra_id:null,proveedor_emision:null,nota:null,nota_fiscal:null,rectifica_id:null,correccion_de:null,motivo_correccion:null,base:10000,iva:2100,retencion:0,total:12100,iva_deducible:0,lineas:[{descripcion:'Servicio de prueba',cantidad:'1',precio_unitario:10000,descuento:0,iva_bp:2100,retencion_bp:0,base:10000,iva:2100,retencion:0,total:12100}],documentos_count:1,originales_count:1,version:2,revision:null,snapshot:null};
-function mount({path='/facturacion',item=factura,socio=true,failFirst=false,active=true,cuentas:cuentasData=[] as Array<{id:string;nombre:string;entidad_id:string;moneda:string}>,comunes=[] as string[]}={}){
+function mount({path='/facturacion',item=factura,socio=true,failFirst=false,active=true,cuentas:cuentasData=[] as Array<{id:string;nombre:string;entidad_id:string;moneda:string}>,comunes=[] as string[],includePromotores=false}={}){
  const calls:{path:string;method:string;body?:Record<string,unknown>}[]=[];let writes=0;let saved=item;
  const terceros=[
   {id:'c',nombre:'Cliente de demostración',rol:'cliente',nif:'QA111',direccion:'Domicilio cliente',contacto_nombre:'Contacto que no sale',contacto_telefono:'99999',version:1},
@@ -32,7 +32,7 @@ function mount({path='/facturacion',item=factura,socio=true,failFirst=false,acti
  }
  if(method!=='GET'){if(failFirst&&++writes===1)return Response.json({error:'network_failed'},{status:503});saved={...saved,...body,id:body.id||saved.id};return Response.json({item:saved});}
  if(u.pathname==='/api/admin/me')return Response.json({role:socio?'velai':'cliente',socio});
- if(u.pathname.endsWith('/catalogos'))return Response.json({entidades:[{id:E,nombre:'Velai provisional',tipo:'sociedad',nif:active?'NIF-VELAI':null,direccion:active?'Dirección Velai':null,estado:active?'activa':'pendiente',version:1}],cuentas:cuentasData,socios:[],negocios:['velai','coches','dialogos','comun']});
+ if(u.pathname.endsWith('/catalogos'))return Response.json({entidades:[...(includePromotores?[{id:'promotores',nombre:'Promotores de Velai',tipo:'promotores',nif:null,direccion:null,estado:'pendiente',version:1}]:[]),{id:E,nombre:'Velai provisional',tipo:'sociedad',nif:active?'NIF-VELAI':null,direccion:active?'Dirección Velai':null,estado:active?'activa':'pendiente',version:1}],cuentas:cuentasData,socios:[],negocios:['velai','coches','dialogos','comun']});
  if(u.pathname.endsWith('/documentos')||u.pathname.endsWith('/compras'))return Response.json({items:[]});
  if(u.pathname.endsWith('/facturas'))return Response.json({items:[saved],nextCursor:null});if(u.pathname.includes('/facturas/'))return Response.json({item:saved});return Response.json({});}));
  const client=new QueryClient({defaultOptions:{queries:{retry:false},mutations:{retry:false}}});render(<QueryClientProvider client={client}><MemoryRouter initialEntries={[path]}><Routes><Route path="/facturacion" element={<Facturacion/>}/><Route path="/" element={<h1>Inicio</h1>}/></Routes><ConfirmarHost/></MemoryRouter></QueryClientProvider>);return{user:userEvent.setup(),calls};
@@ -168,4 +168,14 @@ it('imprime solo el IBAN sin divulgar la etiqueta interna de la cuenta',async()=
  expect(sheet.getByText('Pago por transferencia · IBAN:')).toBeInTheDocument();
  expect(sheet.getByText(/ES28 0000 0000 0000 0000 0002/)).toBeInTheDocument();
  expect(sheet.queryByText(/préstamo|promotores/i)).not.toBeInTheDocument();
+});
+
+it('selecciona la sociedad de forma predeterminada aunque los promotores aparezcan primero',async()=>{
+ const {user,calls}=mount({includePromotores:true,active:false});
+ await screen.findByRole('option',{name:'Velai provisional'});
+ const issuer=screen.getByRole('combobox',{name:'Emisor'});
+ expect(issuer).toHaveValue(E);
+ await waitFor(()=>expect(calls.some(c=>c.path.includes('/facturas?')&&c.path.includes('entidad_id='+E))).toBe(true));
+ await user.selectOptions(issuer,'promotores');
+ expect(issuer).toHaveValue('promotores');
 });

@@ -56,7 +56,9 @@ function FacturacionContent(){
  const cat=useGestion<Catalogos>('catalogos');const [params,setParams]=useSearchParams();
  const [entidad,setEntidad]=useState(''),[moneda,setMoneda]=useState<Moneda>('EUR'),[tipo,setTipo]=useState(''),[estado,setEstado]=useState('');
  const [editor,setEditor]=useState<'borrador'|'externa'|null>(null),[catalogOpen,setCatalogOpen]=useState(false);
- const entityId=entidad||cat.data?.entidades[0]?.id||'';const issuer=cat.data?.entidades.find(e=>e.id===entityId);
+ const entities=cat.data?.entidades??[];
+ const defaultIssuer=entities.find(e=>e.tipo==='sociedad'&&entidadCompleta(e))??entities.find(e=>e.tipo==='sociedad')??entities[0];
+ const entityId=entidad||defaultIssuer?.id||'';const issuer=cat.data?.entidades.find(e=>e.id===entityId);
  const query=new URLSearchParams({entidad_id:entityId,moneda});if(tipo)query.set('tipo',tipo);if(estado)query.set('estado',estado);
  const list=useFacturas(`facturas?${query}`,!!entityId);const rows=list.data?.pages.flatMap(p=>p.items)||[];
  const closeDetail=()=>{const next=new URLSearchParams(params);next.delete('factura');setParams(next,{replace:true});};
