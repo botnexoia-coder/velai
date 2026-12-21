@@ -77,6 +77,9 @@ AI_TENANT_MONTHLY_TOKENS = "5000000"
 # lleve unos días en producción sin sustos.
 PANEL_V2 = "1"
 COBROS_ACTIVOS = "1"
+# Emisión transitoria de uso interno, limitada a VELAI. No remite a Hacienda ni supone certificación SIF.
+FACTURACION_INTERNA_TRANSITORIA = "uso-propio-revisado"
+FACTURACION_INTERNA_ENTIDAD = "23bb9661-e2e7-4d86-9558-a11b15d3d683"
 # Tenant del canal web cuando el payload no trae `tenant` (el widget de hirevai.com).
 DEFAULT_TENANT_SLUG = "velai"
 # Admins de Velai en el panel (rol completo). Fuera de D1 a propósito: una fila
@@ -233,6 +236,9 @@ AI_TENANT_MONTHLY_TOKENS = "5000000"
 # Panel v2 ENCENDIDO: staging es donde se valida antes del cutover de producción.
 PANEL_V2 = "1"
 COBROS_ACTIVOS = "1"
+# Staging no emite documentos definitivos.
+FACTURACION_INTERNA_TRANSITORIA = "disabled"
+FACTURACION_INTERNA_ENTIDAD = ""
 DEFAULT_TENANT_SLUG = "velai"
 ADMIN_EMAILS = "botnexo.ia@gmail.com"
 SOCIOS_EMAILS = "botnexo.ia@gmail.com,juanesgarciag@gmail.com"
