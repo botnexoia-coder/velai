@@ -58,3 +58,9 @@ la copia de la cuenta seleccionada; cambiar la configuración no modifica
 los borradores existentes, y desmarcar y guardar retira sus datos del borrador.
 El PDF de revisión no solicita pagos. Los originales y las muestras PR no se
 modifican ni incluyen los datos del nuevo selector.
+
+La alternativa manual del préstamo puede referenciar la cuenta EUR común de
+los promotores si ya figura como destino de un préstamo desembolsado y el
+emisor es una sociedad. La cuenta principal sólo admite cuentas del emisor.
+No se cambia la titularidad, no se duplica la cuenta y no se modifica caja.
+La elegibilidad se comprueba al configurar y al elegir un nuevo borrador.

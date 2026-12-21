@@ -429,3 +429,33 @@ test('cuentas de cobro: elección explícita, enmascarada y congelada sin emisi�
   const logs=(await DB.prepare('SELECT detalle_json FROM g_fiscal_eventos').all()).results;
   assert.ok(![p,f,n].some(v=>JSON.stringify(logs).includes(v)));
 });
+
+test('la sociedad puede usar la cuenta común de un préstamo desembolsado como alternativa explícita, sin mover caja',async t=>{
+ const {DB,api,call,alta,count,contadores}=await fixture(t);
+ const comun=UUID(),sinPrestamo=UUID(),otra=UUID(),cop=UUID();
+ for(const [id,entidad,moneda] of [[comun,PENDING,'EUR'],[sinPrestamo,PENDING,'EUR'],[otra,E2,'EUR'],[cop,PENDING,'COP']]) {
+  await DB.prepare('INSERT INTO g_cuentas(id,nombre,entidad_id,moneda,created_by,created_at,updated_at) VALUES (?,?,?,?,?,?,?)').bind(id,'Demo',entidad,moneda,'qa','2026-01-01','2026-01-01').run();
+ }
+ await DB.prepare(`INSERT INTO g_prestamos(id,nombre,cuenta_id,principal,cuota,tin_bp,tae_bp,meses,fecha_abono,desembolso_id,desembolsado,created_by,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(UUID(),'Préstamo ficticio',comun,5000000,100000,0,0,50,'2026-10-01',UUID(),5000000,'qa','2026-01-01','2026-01-01').run();
+ const resource='cuentas-cobro-factura', url=resource+'?entidad_id='+E1, iban='ES2800000000000000000002';
+ const cfg=(uso,cuenta_id,entidad_id=E1)=>api(resource,'PUT',{entidad_id,uso,cuenta_id,iban,activa:true,version:0});
+ const before=await count('fin_movimientos');
+ assert.deepEqual((await api(url)).cuentas_prestamo_comun,[comun]);
+ assert.equal((await cfg('principal',comun)).status,400);
+ assert.equal((await cfg('prestamo',sinPrestamo)).status,400);
+ assert.equal((await cfg('prestamo',otra)).status,400);
+ assert.equal((await cfg('prestamo',cop)).status,400);
+ assert.equal((await cfg('prestamo',comun,PENDING)).status,400);
+ assert.equal((await call(resource,'PUT',{entidad_id:E1,uso:'prestamo',cuenta_id:comun,iban,activa:true,version:0},{...PERSON,email:'no-socio@test'})).status,403);
+ assert.equal((await cfg('prestamo',comun)).status,200);
+ const opt=await api(url);assert.equal(opt.items.find(o=>o.uso==='prestamo').disponible,true);assert.ok(!JSON.stringify(opt).includes(iban));
+ assert.equal((await api(resource+'?entidad_id='+E2)).items.find(o=>o.uso==='prestamo').disponible,false);
+ const blank=await alta({pago_transferencia:true});assert.equal(blank.cuenta_cobro,null);
+ const pick={uso:'prestamo',version:1};
+ const saved=await alta({cuenta_cobro:pick,pago_transferencia:true});
+ assert.equal(saved.cuenta_cobro.iban,iban);assert.match(saved.cuenta_cobro.nombre,/cuenta común de promotores/);
+ assert.equal((await api('facturas/'+saved.id)).item.cuenta_cobro.iban,iban);
+ assert.equal((await api('facturas','POST',borrador({entidad_id:E2,cuenta_cobro:pick}))).status,409);
+ assert.equal((await DB.prepare('SELECT entidad_id FROM g_cuentas WHERE id=?').bind(comun).first()).entidad_id,PENDING);
+ assert.equal(await count('fin_movimientos'),before);assert.deepEqual(await contadores(),[]);
+});

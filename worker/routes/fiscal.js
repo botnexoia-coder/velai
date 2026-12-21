@@ -136,28 +136,46 @@ function cuentaChoice(raw,item) {
   if(typeof raw!=='object'||Array.isArray(raw)||Object.keys(raw).some(k=>!['uso','version'].includes(k))) fail('cuenta_cobro_incompatible');
   return {uso:choice(raw.uso,cuentaUsos,'uso'),version:versionOf(raw.version)};
 }
+// Una cuenta común ya registrada como destino de un préstamo desembolsado puede
+// figurar como alternativa manual de una sociedad, sin reasignar su titularidad
+// contable, duplicar la cuenta ni habilitar movimientos. La principal sigue aislada.
+async function cuentasComunesPrestamo(db,id) {
+  return (await db.prepare(`SELECT q.id FROM g_cuentas q JOIN g_entidades owner ON owner.id=q.entidad_id
+    JOIN g_entidades issuer ON issuer.id=?
+    WHERE issuer.tipo='sociedad' AND owner.tipo='promotores' AND q.moneda='EUR'
+      AND EXISTS(SELECT 1 FROM g_prestamos p WHERE p.cuenta_id=q.id AND p.fecha_abono IS NOT NULL)`)
+    .bind(id).all()).results.map(q=>q.id);
+}
+async function cuentaCompatible(db,id,uso,qid) {
+  const own=await db.prepare("SELECT id FROM g_cuentas WHERE id=? AND entidad_id=? AND moneda='EUR'").bind(qid,id).first();
+  if(own) return {comun:false};
+  if(uso==='prestamo'&&(await cuentasComunesPrestamo(db,id)).includes(qid)) return {comun:true};
+  return null;
+}
 async function resolveCuenta(db,item,pick,old=null) {
   if(!pick) return null;
   const saved=cuentaSnapshot(old);
   if(saved&&saved.uso===pick.uso&&saved.version===pick.version&&old.entidad_id===item.entidad_id) return saved;
   const cfg=await db.prepare(`SELECT c.* FROM g_factura_cuentas_cobro c
-    JOIN g_cuentas q ON q.id=c.cuenta_id AND q.entidad_id=c.entidad_id AND q.moneda='EUR'
     WHERE c.entidad_id=? AND c.uso=? AND c.activa=1`).bind(item.entidad_id,pick.uso).first();
-  if(!cfg||cfg.version!==pick.version) fail('cuenta_cobro_no_disponible',409);
-  return {...pick,iban:ibanNormal(cfg.iban),nombre:cuentaLabel[pick.uso]};
+  const compatible=cfg&&await cuentaCompatible(db,item.entidad_id,pick.uso,cfg.cuenta_id);
+  if(!compatible||cfg.version!==pick.version) fail('cuenta_cobro_no_disponible',409);
+  return {...pick,iban:ibanNormal(cfg.iban),nombre:compatible.comun?'Cuenta del préstamo · cuenta común de promotores':cuentaLabel[pick.uso]};
 }
 fiscal.get(`${ROOT}/cuentas-cobro-factura`,async c=>{
   const {env,scope,url}=partesAdmin(c);
   if(!esSocio(env,scope)) fail('not_authorized',403);
   const id=textField(url.searchParams.get('entidad_id'),100,true);
   await entity(env.DB,id);
+  const comunes=await cuentasComunesPrestamo(env.DB,id);
   const rows=(await env.DB.prepare(`SELECT c.uso,c.cuenta_id,c.version,c.activa,substr(c.iban,-4) AS ultimos4,
     CASE WHEN q.entidad_id=c.entidad_id AND q.moneda='EUR' THEN 1 ELSE 0 END AS compatible
     FROM g_factura_cuentas_cobro c JOIN g_cuentas q ON q.id=c.cuenta_id WHERE c.entidad_id=?`).bind(id).all()).results;
   return json({items:cuentaUsos.map(uso=>{
     const row=rows.find(r=>r.uso===uso);
-    return {uso,nombre:cuentaLabel[uso],cuenta_id:row?.cuenta_id??null,version:row?.version??0,ultimos4:row?.compatible?row.ultimos4:null,disponible:!!(row?.compatible&&row.activa)};
-  })},200,NO_STORE);
+    const compatible=!!(row&&(row.compatible||(uso==='prestamo'&&comunes.includes(row.cuenta_id))));
+    return {uso,nombre:cuentaLabel[uso],cuenta_id:row?.cuenta_id??null,version:row?.version??0,ultimos4:compatible?row.ultimos4:null,disponible:!!(compatible&&row.activa)};
+  }),cuentas_prestamo_comun:comunes},200,NO_STORE);
 });
 fiscal.put(`${ROOT}/cuentas-cobro-factura`,async c=>{
   const {env,scope,request,actor}=partesAdmin(c);
@@ -166,7 +184,7 @@ fiscal.put(`${ROOT}/cuentas-cobro-factura`,async c=>{
   const id=textField(b.entidad_id,100,true),uso=choice(b.uso,cuentaUsos,'uso'),qid=uuid(b.cuenta_id);
   const e=await entity(env.DB,id);
   if(e.tipo==='promotores') fail('cuenta_cobro_incompatible');
-  const q=await env.DB.prepare('SELECT id FROM g_cuentas WHERE id=? AND entidad_id=? AND moneda=?').bind(qid,id,'EUR').first();
+  const q=await cuentaCompatible(env.DB,id,uso,qid);
   if(!q||typeof b.activa!=='boolean') fail('cuenta_cobro_incompatible');
   const old=await env.DB.prepare('SELECT * FROM g_factura_cuentas_cobro WHERE entidad_id=? AND uso=?').bind(id,uso).first();
   if(b.version!==(old?.version??0)) fail('version_desactualizada',409);

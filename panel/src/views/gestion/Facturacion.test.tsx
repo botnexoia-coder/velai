@@ -7,7 +7,7 @@ import { ConfirmarHost } from '../../components/Confirmar';
 import { Facturacion, parseMinor, type Factura } from './Facturacion';
 const E='00000000-0000-4000-8000-000000000001',F='00000000-0000-4000-8000-000000000002';
 const factura:Factura={id:F,entidad_id:E,moneda:'EUR',negocio:'velai',tipo:'recibida',estado:'registrada',origen:'externa',clase:'ordinaria',tratamiento_fiscal:'general',contraparte_nombre:'Proveedor de ejemplo',contraparte_nif:'NIF-EJEMPLO',contraparte_direccion:'Domicilio de ejemplo',numero:'ORIGINAL-1',fecha_emision:'2026-10-09',fecha_operacion:'2026-10-09',fecha_recepcion:'2026-10-09',compra_id:null,proveedor_emision:null,nota:null,nota_fiscal:null,rectifica_id:null,correccion_de:null,motivo_correccion:null,base:10000,iva:2100,retencion:0,total:12100,iva_deducible:0,lineas:[{descripcion:'Servicio de prueba',cantidad:'1',precio_unitario:10000,descuento:0,iva_bp:2100,retencion_bp:0,base:10000,iva:2100,retencion:0,total:12100}],documentos_count:1,originales_count:1,version:2,revision:null,snapshot:null};
-function mount({path='/facturacion',item=factura,socio=true,failFirst=false,active=true}={}){
+function mount({path='/facturacion',item=factura,socio=true,failFirst=false,active=true,cuentas:cuentasData=[] as Array<{id:string;nombre:string;entidad_id:string;moneda:string}>,comunes=[] as string[]}={}){
  const calls:{path:string;method:string;body?:Record<string,unknown>}[]=[];let writes=0;let saved=item;
  const terceros=[
   {id:'c',nombre:'Cliente de demostración',rol:'cliente',nif:'QA111',direccion:'Domicilio cliente',contacto_nombre:'Contacto que no sale',contacto_telefono:'99999',version:1},
@@ -22,6 +22,7 @@ function mount({path='/facturacion',item=factura,socio=true,failFirst=false,acti
  if(u.pathname.endsWith('/vista-previa'))return Response.json({item:{
    ...saved,...body,base:50000,iva:10500,retencion:0,total:60500,lineas:[{...factura.lineas[0],...body.lineas[0],base:50000,iva:10500,total:60500}],
   },emisor:{nombre:'Velai demo',nif:null,direccion:null}});
+ if(u.pathname.endsWith('/cuentas-cobro-factura')&&method==='GET')return Response.json({items:[{uso:'principal',nombre:'Cuenta VELAI',cuenta_id:null,version:0,ultimos4:null,disponible:false},{uso:'prestamo',nombre:'Cuenta del préstamo',cuenta_id:null,version:0,ultimos4:null,disponible:false}],cuentas_prestamo_comun:comunes});
  if(u.pathname.endsWith('/series-factura')&&method==='GET'){
   const year=u.searchParams.get('ejercicio');
   return Response.json({items:[
@@ -31,7 +32,7 @@ function mount({path='/facturacion',item=factura,socio=true,failFirst=false,acti
  }
  if(method!=='GET'){if(failFirst&&++writes===1)return Response.json({error:'network_failed'},{status:503});saved={...saved,...body,id:body.id||saved.id};return Response.json({item:saved});}
  if(u.pathname==='/api/admin/me')return Response.json({role:socio?'velai':'cliente',socio});
- if(u.pathname.endsWith('/catalogos'))return Response.json({entidades:[{id:E,nombre:'Velai provisional',tipo:'sociedad',nif:active?'NIF-VELAI':null,direccion:active?'Dirección Velai':null,estado:active?'activa':'pendiente',version:1}],cuentas:[],socios:[],negocios:['velai','coches','dialogos','comun']});
+ if(u.pathname.endsWith('/catalogos'))return Response.json({entidades:[{id:E,nombre:'Velai provisional',tipo:'sociedad',nif:active?'NIF-VELAI':null,direccion:active?'Dirección Velai':null,estado:active?'activa':'pendiente',version:1}],cuentas:cuentasData,socios:[],negocios:['velai','coches','dialogos','comun']});
  if(u.pathname.endsWith('/documentos')||u.pathname.endsWith('/compras'))return Response.json({items:[]});
  if(u.pathname.endsWith('/facturas'))return Response.json({items:[saved],nextCursor:null});if(u.pathname.includes('/facturas/'))return Response.json({item:saved});return Response.json({});}));
  const client=new QueryClient({defaultOptions:{queries:{retry:false},mutations:{retry:false}}});render(<QueryClientProvider client={client}><MemoryRouter initialEntries={[path]}><Routes><Route path="/facturacion" element={<Facturacion/>}/><Route path="/" element={<h1>Inicio</h1>}/></Routes><ConfirmarHost/></MemoryRouter></QueryClientProvider>);return{user:userEvent.setup(),calls};
@@ -138,4 +139,23 @@ it('al reabrir no sobreescribe los datos fiscales guardados con los nuevos del c
  expect(editor.getByRole('combobox',{name:'Proveedor'})).toHaveValue('PROVEEDOR DE DEMOSTRACIÓN');
  expect(editor.getByLabelText('NIF o identificación fiscal')).toHaveValue('ANTERIOR');
  expect(editor.getByLabelText('Domicilio fiscal')).toHaveValue('Dirección histórica');
+});
+
+
+it('la cuenta común autorizada sólo aparece al configurar el préstamo como alternativa',async()=>{
+ const {user,calls}=mount({cuentas:[{id:'comun',nombre:'Santander común',entidad_id:'promotores',moneda:'EUR'},{id:'ajena',nombre:'Otra cuenta',entidad_id:'promotores',moneda:'EUR'},{id:'propia',nombre:'Cuenta social',entidad_id:E,moneda:'EUR'}],comunes:['comun']});
+ await user.click(await screen.findByRole('button',{name:'Cuenta VELAI · no disponible'}));
+ let dialog=within(screen.getByRole('dialog',{name:'Cuenta VELAI'}));
+ expect(dialog.queryByRole('option',{name:/Santander común/})).not.toBeInTheDocument();
+ expect(dialog.getByRole('option',{name:'Cuenta social'})).toBeInTheDocument();
+ await user.click(dialog.getByRole('button',{name:'Cerrar'}));
+ await user.click(screen.getByRole('button',{name:'Cuenta del préstamo · no disponible'}));
+ dialog=within(screen.getByRole('dialog',{name:'Cuenta del préstamo'}));
+ expect(dialog.queryByRole('option',{name:/Otra cuenta/})).not.toBeInTheDocument();
+ await user.selectOptions(dialog.getByLabelText('Cuenta EUR del préstamo'),'comun');
+ await user.type(dialog.getByLabelText('IBAN español'),'ES2800000000000000000002');
+ await user.click(dialog.getByLabelText('Habilitar para seleccionar en borradores'));
+ await user.click(dialog.getByRole('button',{name:'Guardar configuración'}));
+ await waitFor(()=>expect(calls.some(c=>c.method==='PUT'&&c.path.endsWith('/cuentas-cobro-factura'))).toBe(true));
+ expect(calls.find(c=>c.method==='PUT')?.body).toMatchObject({entidad_id:E,cuenta_id:'comun',uso:'prestamo',activa:true});
 });
