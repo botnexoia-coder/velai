@@ -5,6 +5,7 @@ import { Hono } from 'hono';
 // iniciarlo primero mantiene el mismo orden de módulos que el Worker real.
 import '../worker/app.js';
 import { fiscal } from '../worker/routes/fiscal.js';
+import { sha256Hex } from '../worker/gestion-financiera.js';
 import { calculateLines, roundedRatio, csvSafe, digest } from '../worker/fiscal.js';
 import { sqliteD1 } from './helpers/sqlite-d1.js';
 
@@ -32,7 +33,8 @@ async function fixture(t) {
     await DB.prepare('INSERT INTO g_entidades (id,nombre,tipo,estado,nif,direccion,created_by,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)')
       .bind(id, nombre, tipo, estado, nif, direccion, PERSON.email, '2026-10-01T00:00:00Z', '2026-10-01T00:00:00Z').run();
   }
-  const env = { DB, SOCIOS_EMAILS: PERSON.email };
+  const objects=new Map();
+  const env = { DB, SOCIOS_EMAILS: PERSON.email, FINANCE_DOCS: {get:async key=>objects.has(key)?{arrayBuffer:async()=>objects.get(key).buffer}:null} };
   const app = new Hono();
   let currentScope = PERSON;
   app.use('*', async (c, next) => { c.set('scope', currentScope); c.set('config', {}); await next(); });
@@ -44,9 +46,14 @@ async function fixture(t) {
     return response;
   };
   const api = async (path, method, body) => { const response = await call(path, method, body); return { status: response.status, ...await response.json() }; };
-  const doc = async (id, clase = 'factura') => {
+  const doc = async (id, clase = 'factura', original = `%PDF-1.4
+% Ficticio ${id}/${clase}
+%%EOF`) => {
+    const docId=UUID(), key=`test/${UUID()}.pdf`, bytes=new TextEncoder().encode(original);
     await DB.prepare('INSERT INTO g_documentos (id,tipo,objeto_id,clase,nombre,mime,ext,bytes,sha256,key,autor,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
-      .bind(UUID(), 'factura', id, clase, 'original-ficticio.pdf', 'application/pdf', 'pdf', 20, await digest(`${id}/${clase}`), `test/${UUID()}.pdf`, PERSON.email, '2026-10-09T00:00:00Z').run();
+      .bind(docId, 'factura', id, clase, 'original-ficticio.pdf', 'application/pdf', 'pdf', bytes.byteLength, await sha256Hex(bytes), key, PERSON.email, '2026-10-09T00:00:00Z').run();
+    objects.set(key,bytes);
+    return {id:docId,key,sha256:await sha256Hex(bytes)};
   };
   const saved = async (values = {}, validate = true) => {
     const result = await api('facturas', 'POST', draft(values)); assert.equal(result.status, 201, JSON.stringify(result));
@@ -55,7 +62,7 @@ async function fixture(t) {
     const valid = await api(`facturas/${result.item.id}/validar`, 'POST', { version: 1, iva_deducible: 0, revision: 'Original y clasificación revisados.' });
     assert.equal(valid.status, 200, JSON.stringify(valid)); return valid.item;
   };
-  return { DB, env, call, api, doc, saved };
+  return { DB, env, call, api, doc, saved,objects };
 }
 
 test('aritmética exacta: 100+21, cantidades decimales, descuentos, retenciones y signos', () => {
@@ -271,4 +278,51 @@ test('lista aplica filtro de tipo en SQL y no mezcla entidades', async (t) => {
   const received = await api(`facturas?entidad_id=${E1}&moneda=EUR&tipo=recibida`);
   assert.equal(received.items.length, 1); assert.equal(received.items[0].tipo, 'recibida'); assert.equal(received.items[0].entidad_id, E1);
   assert.equal((await api(`facturas?entidad_id=${E1}&moneda=EUR&tipo=arbitrario`)).error, 'tipo_invalido');
+});
+
+
+test('registra original externo confirmado en el mismo borrador, evidencia privada y sin consumir numeración ni caja',async t=>{
+ const {DB,api,doc}=await fixture(t);
+ const initial=await api('facturas','POST',draft({estado:'borrador',origen:'borrador',numero:null,serie_borrador:'ALQ',fecha_emision:'2026-10-09',fecha_operacion:'2026-10-09'}));
+ assert.equal(initial.status,201);const f=initial.item;
+ const document=await doc(f.id);
+ const body={version:f.version,documento_id:document.id,numero:'ALQ-2026-001',fecha_emision:'2026-10-12',fecha_operacion:'2026-10-09',proveedor_emision:'Medio externo ficticio',confirmado:true};
+ const count=async tabla=>(await DB.prepare(`SELECT COUNT(*) AS n FROM ${tabla}`).first()).n;
+ const before=await count('fin_movimientos');
+ const first=await api(`facturas/${f.id}/registrar-original`,'POST',body);
+ assert.equal(first.status,200,JSON.stringify(first));assert.equal(first.item.id,f.id);assert.equal(first.item.version,f.version+1);
+ assert.equal(first.item.estado,'registrada');assert.equal(first.item.origen,'externa');assert.equal(first.item.numero,body.numero);
+ assert.equal(first.item.fecha_emision,'2026-10-12');assert.equal(first.item.fecha_operacion,'2026-10-09');assert.equal(first.item.serie_borrador,null);assert.equal(first.item.iva_deducible,0);assert.equal(first.item.total,f.total);assert.equal(first.item.originales_count,1);
+ assert.equal(await count('g_facturas'),1);assert.equal(await count('g_factura_contadores'),0);assert.equal(await count('fin_movimientos'),before);
+ for(const [year,next] of [[2026,'ALQ-2026-002'],[2027,'ALQ-2027-001']]) { const series=await api(`series-factura?entidad_id=${E1}&ejercicio=${year}`);assert.equal(series.status,200);assert.equal(series.items.find(s=>s.prefijo==='ALQ').siguiente,next); }
+ const retry=await api(`facturas/${f.id}/registrar-original`,'POST',body);assert.equal(retry.status,200);assert.deepEqual(retry.item,first.item);
+ const changed=await api(`facturas/${f.id}/registrar-original`,'POST',{...body,numero:'ALQ-2026-005'});assert.equal(changed.error,'version_desactualizada');
+ const audit=(await DB.prepare("SELECT detalle_json FROM g_fiscal_eventos WHERE tipo='factura_original_registrado'").all()).results;assert.equal(audit.length,1);assert.equal(JSON.parse(audit[0].detalle_json).sha256,document.sha256);
+ assert.equal((await api(`facturas/${f.id}`,'PATCH',{version:first.item.version,numero:'CAMBIO'})).error,'original_identidad_inmutable');
+ assert.equal((await api(`facturas/${f.id}`,'PATCH',{version:first.item.version,origen:'borrador',estado:'borrador',numero:null})).error,'original_identidad_inmutable');
+ assert.equal((await api(`facturas/${f.id}/emitir`,'POST',{})).error,'emision_fiscal_no_configurada');
+});
+
+test('original externo exige PDF propio disponible e íntegro, confirmación y fechas reales; rechaza duplicados concurrentes',async t=>{
+ const {DB,api,doc,objects}=await fixture(t);
+ const alta=async()=>(await api('facturas','POST',draft({estado:'borrador',origen:'borrador',numero:null,serie_borrador:'ALQ'}))).item;
+ const a=await alta(),b=await alta(),c=await alta();
+ const pdfA=await doc(a.id),pdfB=await doc(b.id),ticket=await doc(a.id,'otro'),pdfC=await doc(c.id);
+ const body={version:a.version,documento_id:pdfA.id,numero:'ALQ-2026-010',fecha_emision:'2026-10-12',fecha_operacion:'2026-10-09',proveedor_emision:'Medio externo ficticio',confirmado:true};
+ const post=(id,change={})=>api(`facturas/${id}/registrar-original`,'POST',{...body,...change});
+ assert.equal((await post(a.id,{confirmado:false})).error,'original_confirmacion_requerida');
+ assert.equal((await post(a.id,{numero:'PR-2026-001'})).error,'original_numero_prueba');
+ assert.equal((await post(a.id,{fecha_emision:'2100-01-01'})).error,'original_fecha_invalida');
+ assert.equal((await post(a.id,{fecha_operacion:'2026-10-13'})).error,'original_fecha_invalida');
+ assert.equal((await post(a.id,{documento_id:ticket.id})).error,'original_pdf_requerido');
+ assert.equal((await post(a.id,{documento_id:pdfB.id})).error,'original_pdf_requerido');
+ const bytes=objects.get(pdfA.key);objects.delete(pdfA.key);
+ assert.equal((await post(a.id)).error,'original_pdf_no_disponible');objects.set(pdfA.key,new Uint8Array(bytes.byteLength));
+ assert.equal((await post(a.id)).error,'original_pdf_no_disponible');objects.set(pdfA.key,bytes);
+ assert.equal((await api(`facturas/${a.id}`)).item.estado,'borrador');
+ const pair=await Promise.all([post(a.id),post(a.id)]);assert.ok(pair.every(r=>r.status===200),JSON.stringify(pair));
+ const next={...body,numero:'ALQ-2026-011'};
+ const race=await Promise.all([post(b.id,{...next,documento_id:pdfB.id}),post(c.id,{...next,documento_id:pdfC.id})]);
+ assert.deepEqual(race.map(r=>r.status).sort(),[200,409]);assert.ok(race.some(r=>r.error==='factura_externa_duplicada'));
+ assert.equal((await DB.prepare("SELECT COUNT(*) AS n FROM g_fiscal_eventos WHERE tipo='factura_original_registrado'").first()).n,2);
 });

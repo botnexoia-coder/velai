@@ -64,3 +64,30 @@ los promotores si ya figura como destino de un préstamo desembolsado y el
 emisor es una sociedad. La cuenta principal sólo admite cuentas del emisor.
 No se cambia la titularidad, no se duplica la cuenta y no se modifica caja.
 La elegibilidad se comprueba al configurar y al elegir un nuevo borrador.
+
+## Registrar factura definitiva emitida fuera de Velai
+
+Desde el detalle de un borrador de venta, «Registrar factura definitiva» abre una
+única pantalla para adjuntar el PDF original ya expedido fuera de Velai (o elegir
+uno existente en el mismo borrador) e indicar el número asignado externamente, la
+fecha real de expedición, la fecha de operación y el medio de emisión. La fecha
+prevista del borrador no se copia automáticamente como fecha de expedición. El
+usuario debe confirmar que el documento y sus datos corresponden al original, no
+una vista previa ni una prueba PR. El sistema verifica que el PDF pertenece a ese
+borrador y sus bytes coinciden con la huella registrada; no verifica por sí mismo
+la validez tributaria del documento externo.
+
+La acción conserva el ID, convierte el borrador en registro de original externo
+pendiente de revisión y conserva el PDF como documento privado. Si la subida fue
+exitosa pero falla el registro, el documento permanece en el borrador para
+reintentar. El registro es atómico/idempotente, no consume un contador fiscal ni
+mueve caja; el número externo se considera en el cálculo orientativo de la
+siguiente serie/año. Si una petición simultánea quiere registrar el mismo número,
+se rechaza y conserva el borrador. El historial de auditoría conserva el número,
+fechas y huella del PDF elegido. La revisión y validación posterior sigue el flujo
+existente; no se presenta ninguna declaración tributaria.
+
+El botón no emite una factura nativa y la ruta `/emitir` sigue cerrada. Es necesario
+expedir el original usando otro sistema apto para la situación fiscal de la
+sociedad; este registro no sustituye al sistema de emisión. No debe utilizarse un
+borrador exportado o una copia PR como si fuera el original legal.

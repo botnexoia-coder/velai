@@ -8,6 +8,7 @@ import { Card, Documentos, EntityOptions, Fields, FormModal, GestionGate, Modal,
 import './fiscal.css';
 import { fechaMadrid, GenerarPrueba, HistorialPruebas, VerPrueba } from './FacturaPrueba';
 import { SelectorSerie, SeriesPanel, VistaBorrador, type EmisorBorrador } from './FacturaBorrador';
+import { RegistrarOriginalFactura } from './RegistrarOriginalFactura';
 
 type Tratamiento = 'pendiente' | 'general' | 'exento' | 'no_sujeto' | 'inversion' | 'rebu';
 type EstadoFactura = 'borrador' | 'registrada' | 'validada';
@@ -23,6 +24,7 @@ export const tratamientoLabels:Record<Tratamiento,string>={pendiente:'Pendiente 
 const estadoLabels:Record<EstadoFactura,string>={borrador:'Borrador',registrada:'Pendiente de revisión',validada:'Validada'};
 export const incidenciaLabels:Record<string,string>={pendiente_revision:'Revisión pendiente',borrador_sin_valor_fiscal:'Borrador sin valor fiscal',tratamiento_fiscal_pendiente:'Tratamiento fiscal pendiente',regimen_requiere_asesoria:'Régimen que requiere asesoría',original_pendiente:'Falta adjuntar el original',fecha_pendiente:'Fecha pendiente',revision_sustituida:'Revisión sustituida'};
 const errores:Record<string,string>={
+ original_identidad_inmutable:'El número, fechas e identidad del original registrado se conservan; no puede volver a borrador.',
  cuenta_cobro_no_disponible:'La cuenta cambió o no está disponible. Actualiza el selector y vuelve a elegir.',cuenta_cobro_incompatible:'La cuenta no corresponde a este borrador o emisor.',
  entidad_fiscal_incompleta:'Completa y verifica la razón social, el NIF y el domicilio de Velai antes de validar o cerrar un período.',
  original_externo_incompleto:'Faltan datos del original: número, fechas o identificación completa del cliente o proveedor.',original_pendiente:'Adjunta el documento original antes de validar.',
@@ -148,7 +150,7 @@ function InvoiceEditor({mode,entidadId,moneda,item,close,saved}:{mode:'borrador'
 }
 
 function InvoiceDetail({id,entidades,close,open,openPrueba}:{id:string;entidades:Entidad[];close:()=>void;open:(id:string)=>void;openPrueba:(id:string)=>void}){
- const query=useGestion<{item:Factura}>(`facturas/${encodeURIComponent(id)}`);const catalogos=useGestion<Catalogos>('catalogos');const save=useGuardar();const [edit,setEdit]=useState<'editar'|'corregir'|null>(null),[validar,setValidar]=useState(false),[prueba,setPrueba]=useState(false),[print,setPrint]=useState(false);
+ const query=useGestion<{item:Factura}>(`facturas/${encodeURIComponent(id)}`);const catalogos=useGestion<Catalogos>('catalogos');const save=useGuardar();const [edit,setEdit]=useState<'editar'|'corregir'|null>(null),[validar,setValidar]=useState(false),[prueba,setPrueba]=useState(false),[print,setPrint]=useState(false),[original,setOriginal]=useState(false);
  const f=query.data?.item;const issuer=entidades.find(e=>e.id===f?.entidad_id);const frozen=f?.snapshot?.entidad;
  const reasons=f?[
   ...(!entidadCompleta(issuer)?['Completa y verifica los datos fiscales de Velai.']:[]),
@@ -171,8 +173,9 @@ function InvoiceDetail({id,entidades,close,open,openPrueba}:{id:string;entidades
   {f.correccion_de?<p>Corrección interna de <button type="button" className="fiscal-text-button" onClick={()=>open(f.correccion_de!)}>ver registro anterior</button>. {f.motivo_correccion}</p>:null}{f.rectifica_id?<p>Documento rectificativo relacionado: <button type="button" className="fiscal-text-button" onClick={()=>open(f.rectifica_id!)}>Ver factura original</button></p>:null}
   {f.estado==='validada'?<Notice>Original validado e inmutable. {f.revision}{f.snapshot?` Revisado por ${f.snapshot.revisada_por}, ${new Date(f.snapshot.revisada_en).toLocaleString('es-ES')}.`:''}</Notice>:reasons.length?<div className="fiscal-pending"><strong>Para validar faltan estos pasos</strong><ul>{reasons.map(reason=><li key={reason}>{reason}</li>)}</ul></div>:null}
   <div className="g-inline fiscal-detail-actions">{f.estado==='validada'?<button type="button" className="btn alt" onClick={()=>setEdit('corregir')}>Preparar corrección interna</button>:<><button type="button" className="btn alt" onClick={()=>setEdit('editar')}>Editar registro</button><button type="button" className="btn" disabled={reasons.length>0} onClick={()=>setValidar(true)}>Revisar y validar</button></>}</div>
-  {f.origen==='borrador'&&f.tipo==='emitida'?<><div className="g-inline fiscal-detail-actions"><button type="button" className="btn" onClick={()=>setPrint(true)}>Ver / imprimir borrador</button><button type="button" className="btn alt" onClick={()=>setPrueba(true)}>Generar factura de prueba</button><button type="button" className="btn alt" disabled>Emisión real pendiente de configurar</button></div><HistorialPruebas facturaId={f.id} open={openPrueba}/></>:null}
+  {f.origen==='borrador'&&f.tipo==='emitida'?<><div className="g-inline fiscal-detail-actions"><button type="button" className="btn" onClick={()=>setPrint(true)}>Ver / imprimir borrador</button><button type="button" className="btn alt" onClick={()=>setPrueba(true)}>Generar factura de prueba</button><button type="button" className="btn alt" onClick={()=>setOriginal(true)}>Registrar factura definitiva</button></div><HistorialPruebas facturaId={f.id} open={openPrueba}/></>:null}
   <Documentos tipo="factura" objetoId={f.id}/>
+  {original?<RegistrarOriginalFactura factura={f} close={()=>setOriginal(false)}/>:null}
   {print?<VistaBorrador factura={f} emisor={issuer} close={()=>setPrint(false)}/>:null}
   {prueba?<GenerarPrueba factura={f} close={()=>setPrueba(false)} open={openPrueba}/>:null}
   {edit?<InvoiceEditor mode={edit} entidadId={f.entidad_id} moneda={f.moneda} item={f} close={()=>setEdit(null)} saved={newId=>{setEdit(null);if(newId!==id)open(newId);}}/>:null}

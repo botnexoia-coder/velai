@@ -1,20 +1,21 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ConfirmarHost } from '../../components/Confirmar';
 import { Facturacion, parseMinor, type Factura } from './Facturacion';
+import type {Documento} from './shared';
 const E='00000000-0000-4000-8000-000000000001',F='00000000-0000-4000-8000-000000000002';
 const factura:Factura={id:F,entidad_id:E,moneda:'EUR',negocio:'velai',tipo:'recibida',estado:'registrada',origen:'externa',clase:'ordinaria',tratamiento_fiscal:'general',contraparte_nombre:'Proveedor de ejemplo',contraparte_nif:'NIF-EJEMPLO',contraparte_direccion:'Domicilio de ejemplo',numero:'ORIGINAL-1',fecha_emision:'2026-10-09',fecha_operacion:'2026-10-09',fecha_recepcion:'2026-10-09',compra_id:null,proveedor_emision:null,nota:null,nota_fiscal:null,rectifica_id:null,correccion_de:null,motivo_correccion:null,base:10000,iva:2100,retencion:0,total:12100,iva_deducible:0,lineas:[{descripcion:'Servicio de prueba',cantidad:'1',precio_unitario:10000,descuento:0,iva_bp:2100,retencion_bp:0,base:10000,iva:2100,retencion:0,total:12100}],documentos_count:1,originales_count:1,version:2,revision:null,snapshot:null};
-function mount({path='/facturacion',item=factura,socio=true,failFirst=false,active=true,cuentas:cuentasData=[] as Array<{id:string;nombre:string;entidad_id:string;moneda:string}>,comunes=[] as string[],includePromotores=false}={}){
- const calls:{path:string;method:string;body?:Record<string,unknown>}[]=[];let writes=0;let saved=item;
+function mount({path='/facturacion',item=factura,socio=true,failFirst=false,active=true,cuentas:cuentasData=[] as Array<{id:string;nombre:string;entidad_id:string;moneda:string}>,comunes=[] as string[],includePromotores=false,documents=[] as Documento[]}={}){
+ const calls:{path:string;method:string;body?:Record<string,unknown>}[]=[];let writes=0;let saved=item;const docs=[...documents];
  const terceros=[
   {id:'c',nombre:'Cliente de demostración',rol:'cliente',nif:'QA111',direccion:'Domicilio cliente',contacto_nombre:'Contacto que no sale',contacto_telefono:'99999',version:1},
   {id:'p',nombre:'Proveedor de demostración',rol:'proveedor',nif:'QA222',direccion:'Domicilio proveedor',contacto_nombre:'',contacto_telefono:'',version:1},
   {id:'v',nombre:'Empresa antigua',rol:'sin_clasificar',nif:'',direccion:'',contacto_nombre:'',contacto_telefono:'',version:1},
  ];
- vi.stubGlobal('fetch',vi.fn(async(input:string,init?:RequestInit)=>{const u=new URL(String(input),'https://panel.test'),method=init?.method||'GET',body=init?.body?JSON.parse(String(init.body)):undefined;calls.push({path:u.pathname+u.search,method,body});
+ vi.stubGlobal('fetch',vi.fn(async(input:string,init?:RequestInit)=>{const u=new URL(String(input),'https://panel.test'),method=init?.method||'GET',body=init?.body instanceof FormData?Object.fromEntries(init.body.entries()):init?.body?JSON.parse(String(init.body)):undefined;calls.push({path:u.pathname+u.search,method,body});
  if(u.pathname.endsWith('/terceros')){
   if(method==='POST'){const item={...body,version:1};terceros.push(item as typeof terceros[number]);return Response.json({item});}
   return Response.json({items:terceros});
@@ -29,6 +30,13 @@ function mount({path='/facturacion',item=factura,socio=true,failFirst=false,acti
    {prefijo:'ALQ',nombre:'Alquileres',clase:'ordinaria',estado:'propuesta',siguiente:`ALQ-${year}-001`},
    {prefijo:'PR',nombre:'Pruebas internas',clase:'prueba',estado:'prueba',siguiente:`PR-${year}-001`},
   ]});
+ }
+ if(u.pathname.endsWith('/documentos')){
+  if(method==='POST'){const item={id:body.id,nombre:body.nombre,clase:body.clase,mime:'application/pdf',bytes:10,created_at:'2026-12-21',created_by:'qa'};docs.push(item);saved={...saved,documentos_count:docs.length,originales_count:docs.length};return Response.json({item});}
+  return Response.json({items:docs});
+ }
+ if(u.pathname.endsWith('/registrar-original')&&method==='POST'){
+  saved={...saved,estado:'registrada',origen:'externa',numero:body.numero,fecha_emision:body.fecha_emision,fecha_operacion:body.fecha_operacion,proveedor_emision:body.proveedor_emision,serie_borrador:null,cuenta_cobro:null,pago_transferencia:0,version:saved.version+1};return Response.json({item:saved});
  }
  if(method!=='GET'){if(failFirst&&++writes===1)return Response.json({error:'network_failed'},{status:503});saved={...saved,...body,id:body.id||saved.id};return Response.json({item:saved});}
  if(u.pathname==='/api/admin/me')return Response.json({role:socio?'velai':'cliente',socio});
@@ -178,4 +186,29 @@ it('selecciona la sociedad de forma predeterminada aunque los promotores aparezc
  await waitFor(()=>expect(calls.some(c=>c.path.includes('/facturas?')&&c.path.includes('entidad_id='+E))).toBe(true));
  await user.selectOptions(issuer,'promotores');
  expect(issuer).toHaveValue('promotores');
+});
+
+
+it('registra el PDF auténtico ya emitido en el mismo borrador con dos fechas, sin invocar emisión',async()=>{
+ const {user,calls}=mount({path:`/facturacion?factura=${F}`,item:{...factura,tipo:'emitida',estado:'borrador',origen:'borrador',numero:null,fecha_emision:'2026-10-09',fecha_operacion:'2026-10-09',serie_borrador:'ALQ',documentos_count:0,originales_count:0,cuenta_cobro:{uso:'prestamo',version:1,iban:'ES2800000000000000000002',nombre:'Cuenta del préstamo · no mostrar'}}});
+ await user.click(await screen.findByRole('button',{name:'Registrar factura definitiva'}));
+ const d=within(await screen.findByRole('dialog',{name:'Registrar factura definitiva emitida fuera de Velai'}));
+ expect(d.getByLabelText(/Fecha real de expedición del original/)).toHaveValue('');
+ expect(d.getByLabelText('Fecha de operación')).toHaveValue('2026-10-09');
+ expect(d.getByText('ES28 0000 0000 0000 0000 0002')).toBeInTheDocument();
+ expect(d.queryByText(/Cuenta del préstamo/)).not.toBeInTheDocument();
+ await user.type(d.getByLabelText('Número exacto del original'),'ALQ-2026-003');
+ fireEvent.change(d.getByLabelText(/Fecha real de expedición del original/),{target:{value:'2026-10-12'}});
+ await user.type(d.getByLabelText('Programa o medio que emitió el original'),'Sistema externo ficticio');
+ await user.upload(d.getByLabelText(/Adjuntar PDF original/),new File(['%PDF-ficticio'],'original.pdf',{type:'application/pdf'}));
+ await user.click(d.getByRole('button',{name:'Registrar original externo'}));
+ expect(calls.filter(c=>c.method!=='GET')).toHaveLength(0);
+ await user.click(d.getByLabelText(/Confirmo que este PDF/));
+ await user.click(d.getByRole('button',{name:'Registrar original externo'}));
+ await screen.findByRole('dialog',{name:'Factura ALQ-2026-003'});
+ const writes=calls.filter(c=>c.method!=='GET');expect(writes).toHaveLength(2);
+ expect(writes[0].path).toBe('/api/admin/gestion/documentos');expect(writes[0].body).toMatchObject({tipo:'factura',objeto_id:F,clase:'factura',nombre:'original.pdf'});
+ expect(writes[1].path).toBe(`/api/admin/gestion/facturas/${F}/registrar-original`);
+ expect(writes[1].body).toMatchObject({documento_id:writes[0].body?.id,version:factura.version,numero:'ALQ-2026-003',fecha_emision:'2026-10-12',fecha_operacion:'2026-10-09',confirmado:true});
+ expect(screen.queryByRole('button',{name:'Registrar factura definitiva'})).not.toBeInTheDocument();
 });

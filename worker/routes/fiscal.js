@@ -1,6 +1,7 @@
 // Registro interno: no emite documentos fiscales ni transmite a Hacienda.
 import { Hono } from 'hono';
 import { empresaDeCatalogo } from '../catalogos-financieros.js';
+import { DOC_MAX_BYTES, sha256Hex } from '../gestion-financiera.js';
 import { esSocio, partesAdmin } from '../middleware.js';
 import { HttpError, json, NO_STORE, readJson } from '../app.js';
 import { fail, choice, textField, uuid, integer, versionOf, day, canonical, digest, FIELDS, MONEDAS,
@@ -316,6 +317,14 @@ fiscal.patch(`${ROOT}/facturas/:id`, async (c) => {
   const next = normalizeInvoice({ ...fromRow(old), ...b });
   await linkedRecords(env.DB, next, old);
   if (old.correccion_de) assertSameIdentity(old, next);
+  // El original confirmado fuera de Velai nunca vuelve a borrador ni cambia
+  // de identidad por la edición ordinaria. Su PDF y auditoría se conservan.
+  const registeredOriginal = await env.DB.prepare("SELECT id FROM g_fiscal_eventos WHERE objeto_id=? AND tipo='factura_original_registrado' LIMIT 1").bind(old.id).first();
+  if (registeredOriginal) {
+    if (next.estado!=='registrada') fail('original_identidad_inmutable',409);
+    for (const key of ['entidad_id','moneda','tipo','numero','contraparte_nif','fecha_emision','fecha_operacion','origen','clase','rectifica_id'])
+      if ((old[key]??null)!==(next[key]??null)) fail('original_identidad_inmutable',409);
+  }
   const saved=cuentaSnapshot(old), pick=Object.hasOwn(b,'cuenta_cobro')?b.cuenta_cobro:saved?{uso:saved.uso,version:saved.version}:null;
   const transfer=modoTransferencia(b.pago_transferencia??(Object.hasOwn(b,'cuenta_cobro')?undefined:!!old.pago_transferencia),next,!!pick);
   const bank=await resolveCuenta(env.DB,next,cuentaChoice(pick,next),old);
@@ -328,6 +337,57 @@ fiscal.patch(`${ROOT}/facturas/:id`, async (c) => {
     if (!results[0].meta.changes) fail('version_desactualizada', 409);
   } catch (e) { normalizeError(e); }
   return json({ item: detalle(await invoice(env.DB, old.id)) }, 200, NO_STORE);
+});
+// Registrar el documento que ya se expidió fuera del panel. No genera ni numera
+// una factura, no valida su tratamiento fiscal y no registra ningún cobro.
+// La evidencia se adjunta previamente al MISMO borrador por /documentos, con
+// almacenamiento privado y deduplicación; no hay una segunda factura interna.
+fiscal.post(`${ROOT}/facturas/:id/registrar-original`, async (c) => {
+  const { env, scope, actor, request } = partesAdmin(c);
+  if (!esSocio(env, scope)) throw new HttpError(403, 'not_authorized');
+  const old = await invoice(env.DB, c.req.param('id'));
+  const b = await bodyOf(request, ['version','documento_id','numero','fecha_emision','fecha_operacion','proveedor_emision','confirmado']);
+  if (b.confirmado !== true) fail('original_confirmacion_requerida');
+  const version = versionOf(b.version), documento_id = uuid(b.documento_id), numero = textField(b.numero,100,true);
+  if (/^PR-\d{4}-\d+$/i.test(numero)) fail('original_numero_prueba');
+  const fecha_emision = day(b.fecha_emision,true), fecha_operacion = day(b.fecha_operacion,true);
+  const hoy = new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Madrid'}).format(new Date());
+  if (fecha_emision > hoy || fecha_operacion > fecha_emision) fail('original_fecha_invalida');
+  const proveedor_emision = textField(b.proveedor_emision,100,true);
+  const hash = await digest({version,documento_id,numero,fecha_emision,fecha_operacion,proveedor_emision});
+  const registered = async () => env.DB.prepare("SELECT id FROM g_fiscal_eventos WHERE objeto_id=? AND tipo='factura_original_registrado' AND json_extract(detalle_json,'$.huella')=? LIMIT 1").bind(old.id,hash).first();
+  if (await registered()) return json({item:detalle(await invoice(env.DB,old.id))},200,NO_STORE);
+  if (old.version!==version) fail('version_desactualizada',409);
+  if (old.origen!=='borrador'||old.estado!=='borrador'||old.tipo!=='emitida'||old.numero) fail('original_solo_borrador',409);
+  const issuer = await entity(env.DB,old.entidad_id);
+  if (issuer.tipo==='promotores'||!issuer.nombre?.trim()||!issuer.nif?.trim()||!issuer.direccion?.trim()) fail('entidad_fiscal_incompleta',409);
+  if (!old.contraparte_nombre||!old.contraparte_nif||!old.contraparte_direccion) fail('original_externo_incompleto',409);
+  const document = await env.DB.prepare("SELECT id,key,sha256,bytes FROM g_documentos WHERE id=? AND tipo='factura' AND objeto_id=? AND clase='factura' AND mime='application/pdf'").bind(documento_id,old.id).first();
+  if (!document||document.bytes<1||document.bytes>DOC_MAX_BYTES) fail('original_pdf_requerido',409);
+  if (!env.FINANCE_DOCS) fail('documentos_no_configurados',503);
+  let content;
+  try { const file=await env.FINANCE_DOCS.get(document.key); if(file) content = new Uint8Array(await file.arrayBuffer()); } catch { fail('original_pdf_no_disponible',503); }
+  if (!content||content.byteLength!==document.bytes||await sha256Hex(content)!==document.sha256) fail('original_pdf_no_disponible',409);
+  const key = await externalKey({...old,origen:'externa',numero,fecha_emision}),now=new Date().toISOString();
+  try {
+    const result = await env.DB.batch([
+      env.DB.prepare(`UPDATE g_facturas SET estado='registrada',origen='externa',numero=?,fecha_emision=?,fecha_operacion=?,proveedor_emision=?,external_key=?,serie_borrador=NULL,cuenta_cobro_json=NULL,pago_transferencia=0,version=version+1,updated_by=?,updated_at=?
+        WHERE id=? AND version=? AND estado='borrador' AND origen='borrador' AND tipo='emitida' AND numero IS NULL
+        AND EXISTS(SELECT 1 FROM g_entidades e WHERE e.id=g_facturas.entidad_id AND e.version=?)
+        AND EXISTS(SELECT 1 FROM g_documentos d WHERE d.id=? AND d.tipo='factura' AND d.objeto_id=g_facturas.id AND d.clase='factura' AND d.mime='application/pdf' AND d.sha256=? AND d.key=?)
+        AND NOT EXISTS(SELECT 1 FROM g_documentos d JOIN g_facturas f ON f.id=d.objeto_id WHERE d.tipo='factura' AND d.clase='factura' AND d.sha256=? AND f.entidad_id=g_facturas.entidad_id AND f.id<>g_facturas.id AND f.origen='externa' AND f.numero IS NOT NULL)`)
+        .bind(numero,fecha_emision,fecha_operacion,proveedor_emision,key,actor,now,old.id,version,issuer.version,documento_id,document.sha256,document.key,document.sha256),
+      audit(env.DB,'factura_original_registrado',old.id,actor,now,{huella:hash,version_anterior:version,documento_id,sha256:document.sha256,numero,fecha_emision,fecha_operacion,proveedor_emision,emision_externa_confirmada:true},true),
+    ]);
+    if (!result[0].meta.changes) {
+      if(await registered()) return json({item:detalle(await invoice(env.DB,old.id))},200,NO_STORE);
+      fail('original_conflicto',409);
+    }
+  } catch (e) {
+    if(await registered()) return json({item:detalle(await invoice(env.DB,old.id))},200,NO_STORE);
+    normalizeError(e);
+  }
+  return json({item:detalle(await invoice(env.DB,old.id))},200,NO_STORE);
 });
 fiscal.post(`${ROOT}/facturas/:id/validar`, async (c) => {
   const { env, scope, actor, request } = partesAdmin(c);
