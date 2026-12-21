@@ -159,3 +159,13 @@ it('la cuenta común autorizada sólo aparece al configurar el préstamo como al
  await waitFor(()=>expect(calls.some(c=>c.method==='PUT'&&c.path.endsWith('/cuentas-cobro-factura'))).toBe(true));
  expect(calls.find(c=>c.method==='PUT')?.body).toMatchObject({entidad_id:E,cuenta_id:'comun',uso:'prestamo',activa:true});
 });
+
+
+it('imprime solo el IBAN sin divulgar la etiqueta interna de la cuenta',async()=>{
+ const {user}=mount({path:`/facturacion?factura=${F}`,item:{...factura,tipo:'emitida',origen:'borrador',estado:'borrador',numero:null,serie_borrador:'ALQ',pago_transferencia:1,cuenta_cobro:{uso:'prestamo',version:1,iban:'ES2800000000000000000002',nombre:'Cuenta del préstamo · cuenta común de promotores'}}});
+ await user.click(await screen.findByRole('button',{name:'Ver / imprimir borrador'}));
+ const sheet=within(await screen.findByRole('article',{name:'Borrador de factura para imprimir'}));
+ expect(sheet.getByText('Pago por transferencia · IBAN:')).toBeInTheDocument();
+ expect(sheet.getByText(/ES28 0000 0000 0000 0000 0002/)).toBeInTheDocument();
+ expect(sheet.queryByText(/préstamo|promotores/i)).not.toBeInTheDocument();
+});
