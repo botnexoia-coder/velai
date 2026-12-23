@@ -325,8 +325,8 @@
 
       <div class="payback">
         <div class="pb-title" data-i18n="pbTitle">Cuándo se paga solo</div>
-        <div class="pb-row"><span class="n" data-i18n="pbE">Plan Esencial · 200 € setup + 49 €/mes</span><span class="v" id="pbEsencial">—</span></div>
-        <div class="pb-row"><span class="n" data-i18n="pbP">Plan Profesional · 350 € setup + 89 €/mes</span><span class="v" id="pbProfesional">—</span></div>
+        <div class="pb-row"><span class="n" data-i18n="pbE">Plan Esencial · 300 € setup + 49 €/mes</span><span class="v" id="pbEsencial">—</span></div>
+        <div class="pb-row"><span class="n" data-i18n="pbP">Plan Profesional · 450 € setup + 89 €/mes</span><span class="v" id="pbProfesional">—</span></div>
         <div class="pb-note" id="pbNote"></div>
       </div>
 
@@ -387,8 +387,8 @@
       r3:'Ventas recuperadas fuera de horario', r3s:'mensajes que hoy se quedan sin respuesta',
       r4:'Ingresos recuperados', r4s:'esas ventas a tu ticket medio',
       pbTitle:'Cuándo se paga solo',
-      pbE:'Plan Esencial · 200 € setup + 49 €/mes',
-      pbP:'Plan Profesional · 350 € setup + 89 €/mes',
+      pbE:'Plan Esencial · 300 € setup + 49 €/mes',
+      pbP:'Plan Profesional · 450 € setup + 89 €/mes',
       asTitle:'Cómo se calcula (con los pies en la tierra):',
       as1:'Suponemos que Vai resuelve por sí solo el <strong>80%</strong> de los mensajes; el resto los escala a tu equipo.',
       as2:'De los mensajes que hoy se quedan sin atender fuera de horario, estimamos que un <strong>8%</strong> se habría convertido en venta o reserva.',
@@ -426,8 +426,8 @@
       r3:'Sales recovered after hours', r3s:'messages left unanswered today',
       r4:'Revenue recovered', r4s:'those sales at your average ticket',
       pbTitle:'When it pays for itself',
-      pbE:'Essential plan · €200 setup + €49/mo',
-      pbP:'Professional plan · €350 setup + €89/mo',
+      pbE:'Essential plan · €300 setup + €49/mo',
+      pbP:'Professional plan · €450 setup + €89/mo',
       asTitle:'How it is calculated (feet on the ground):',
       as1:'We assume Vai handles <strong>80%</strong> of messages on its own; the rest are escalated to your team.',
       as2:'Of the messages left unanswered after hours, we estimate <strong>8%</strong> would have become a sale or booking.',
@@ -496,8 +496,8 @@
     document.getElementById('rSales').textContent = fmtNum(recoveredSales) + ' ' + t('salesUnit');
     document.getElementById('rRevenue').textContent = fmtMoney(recoveredRev);
 
-    paintPayback('pbEsencial', 200, 49, totalValue);
-    paintPayback('pbProfesional', 350, 89, totalValue);
+    paintPayback('pbEsencial', 300, 49, totalValue);
+    paintPayback('pbProfesional', 450, 89, totalValue);
 
     var net = totalValue - 100;
     var note = document.getElementById('pbNote');
