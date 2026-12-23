@@ -116,7 +116,7 @@
       <div class="wordmark">vel<span>ai</span></div>
     </a>
     <ul class="nav-links">
-      <li><a href="/#como-funciona">Cómo funciona</a></li>
+      <li><a href="/vai/">Cómo funciona</a></li>
       <li><a href="/#precios">Precios</a></li>
       <li><a href="/diagnostico-whatsapp/">Diagnóstico</a></li>
       <li><a href="/blog/">Blog</a></li>
@@ -169,19 +169,19 @@
       q1:'¿Qué tipo de negocio tienes?',
       q1opts:['Restaurante / Hostelería','Clínica / Salud','Taller / Automoción','Inmobiliaria','Tienda / Retail','Otro'],
       q2:'¿Cuántos mensajes recibes al día?',
-      q2opts:['Menos de 10','Entre 10 y 60','Más de 60'],
+      q2opts:['Menos de 10','Entre 10 y 30','Entre 30 y 80','Más de 80'],
       q3:'¿En cuántos canales quieres a Vai?',
       q3opts:['Solo 1 (WhatsApp o web)','Varios canales','Todos + varios locales / a medida'],
       resTitle:'Tu plan recomendado',
       planNames:{esencial:'Esencial', profesional:'Profesional', empresa:'Empresa'},
       setupTpl:'{s} setup', moTpl:'+ {m}/mes', custom:'A medida',
-      featsEsencial:['1 canal (WhatsApp o web)','Hasta 300 conversaciones/mes','Respuestas automáticas 24/7','Funcionando en 48h'],
-      featsPro:['WhatsApp, web y Messenger (Instagram, próximamente)','Gestión de reservas, pedidos y ventas','Notificación a tu equipo en tiempo real','Funcionando en 48h'],
-      featsEmpresa:['Todo lo de Profesional','Múltiples locales y sucursales','IA entrenada totalmente a medida','SLA y account manager'],
+      featsEsencial:['1 canal (WhatsApp o web)','Hasta 1.000 mensajes/mes','Respuestas automáticas 24/7','Funcionando en 48h'],
+      featsPro:['WhatsApp, web y Messenger (Instagram, próximamente)','Hasta 2.500 mensajes/mes','Gestión de reservas, pedidos y ventas','Notificación a tu equipo en tiempo real','Funcionando en 48h'],
+      featsEmpresa:['Todo lo de Profesional','Múltiples locales y sucursales','Configurado para tus procesos','Presupuesto cerrado antes de empezar'],
       dqSmall:'Con menos de 10 mensajes al día, automatizar quizá aún no te compensa. Te lo decimos con honestidad — mejor empieza por aquí:',
       dqLink:'Guía: cuándo conviene un chatbot de IA →',
       ctaDemo:'Pedir demo →', ctaWa:'Hablar por WhatsApp',
-      note:'Precio orientativo. El precio final se confirma en la demo según tus procesos. Sin permanencia, sin costes ocultos.'
+      note:'Precio orientativo. El precio final se confirma en la demo según tus procesos. El setup se puede pagar en 2 o 3 meses. Sin permanencia. Precios sin IVA.'
     },
     en: {
       bcHome:'Home', bcThis:'Price estimator', tag:'3 steps · 30 seconds', ftPrecios:'See plans',
@@ -191,19 +191,19 @@
       q1:'What type of business do you run?',
       q1opts:['Restaurant / Hospitality','Clinic / Health','Auto shop','Real estate','Shop / Retail','Other'],
       q2:'How many messages do you get per day?',
-      q2opts:['Fewer than 10','Between 10 and 60','More than 60'],
+      q2opts:['Fewer than 10','Between 10 and 30','Between 30 and 80','More than 80'],
       q3:'On how many channels do you want Vai?',
       q3opts:['Just 1 (WhatsApp or web)','Several channels','All + multiple locations / custom'],
       resTitle:'Your recommended plan',
       planNames:{esencial:'Essential', profesional:'Professional', empresa:'Enterprise'},
       setupTpl:'{s} setup', moTpl:'+ {m}/mo', custom:'Custom',
-      featsEsencial:['1 channel (WhatsApp or web)','Up to 300 conversations/mo','24/7 automatic replies','Live in 48h'],
-      featsPro:['WhatsApp, web and Messenger (Instagram coming soon)','Bookings, orders and sales handled','Real-time team notifications','Live in 48h'],
-      featsEmpresa:['Everything in Professional','Multiple locations','Fully custom-trained AI','SLA and account manager'],
+      featsEsencial:['1 channel (WhatsApp or web)','Up to 1,000 messages/mo','24/7 automatic replies','Live in 48h'],
+      featsPro:['WhatsApp, web and Messenger (Instagram coming soon)','Up to 2,500 messages/mo','Bookings, orders and sales handled','Real-time team notifications','Live in 48h'],
+      featsEmpresa:['Everything in Professional','Multiple locations','Set up around your processes','Fixed quote before we start'],
       dqSmall:'With fewer than 10 messages a day, automating may not be worth it yet. We’ll be honest — start here instead:',
       dqLink:'Guide: when an AI chatbot is worth it →',
       ctaDemo:'Request demo →', ctaWa:'Chat on WhatsApp',
-      note:'Indicative price. The final price is confirmed in the demo based on your processes. No lock-in, no hidden fees.'
+      note:'Indicative price. The final price is confirmed in the demo based on your processes. Setup can be paid over 2 or 3 months. No lock-in. Prices exclude VAT.'
     }
   };
   function t(){ return I[lang]; }
@@ -234,10 +234,10 @@
   }
 
   function recommend() {
-    var vol = state.a[1];   // 0:<10, 1:10-60, 2:>60
+    var vol = state.a[1];   // 0:<10, 1:10-30, 2:30-80, 3:>80 (1.000 y 2.500 mensajes/mes)
     var ch = state.a[2];    // 0:1 canal, 1:varios, 2:todos/multi
     if (vol === 0) return 'small';
-    if (ch === 2 || vol === 2 && ch === 1) return 'empresa';
+    if (ch === 2 || vol === 3) return 'empresa';
     if (ch === 0 && vol <= 1) return 'esencial';
     return 'profesional';
   }
@@ -256,8 +256,8 @@
     }
 
     var data = {
-      esencial:    { setup: 1000, mo: 100, feats: T.featsEsencial, name: T.planNames.esencial },
-      profesional: { setup: 1800, mo: 120, feats: T.featsPro,      name: T.planNames.profesional },
+      esencial:    { setup: 200, mo: 49, feats: T.featsEsencial, name: T.planNames.esencial },
+      profesional: { setup: 350, mo: 89, feats: T.featsPro,      name: T.planNames.profesional },
       empresa:     { setup: null, mo: null, feats: T.featsEmpresa, name: T.planNames.empresa }
     }[plan];
 

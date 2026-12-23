@@ -1,0 +1,37 @@
+/* Web corporativa de Velai: Inicio y Vai (ES/EN). Al cambiar este archivo, sube ?v= en las cuatro páginas. */
+:root{--bg:#09070A;--bg2:#1B1520;--surface:#181220;--border:#332A38;--border2:#4A3E50;--white:#FFF8F4;--text:#FFF8F4;--muted:#DDD5D3;--orange:#FF6B1A;--orange2:#FF8C40;--font-d:'Cabinet Grotesk',sans-serif;--font-b:'Satoshi',sans-serif}
+html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+body{margin:0;background:#09070A}
+section[id],span[id]{scroll-margin-top:12px}
+.w-wrap{max-width: 1200px; margin: 0 auto; padding: 0 clamp(20px, 4vw, 40px); box-sizing: border-box}
+.w-btn{display: inline-flex; align-items: center; min-height: 48px; padding: 0 24px; border-radius: 10px; background: #FF6B1A; color: #09070A; font-weight: 500; text-decoration: none}
+.w-btn2{display: inline-flex; align-items: center; min-height: 48px; padding: 0 24px; border-radius: 10px; border: 1px solid rgba(255,248,244,0.32); color: #FFF8F4; font-weight: 500; text-decoration: none; box-sizing: border-box}
+.w-in{align-self: flex-start; max-width: 88%; box-sizing: border-box; padding: 15px 20px; border-radius: 22px 22px 22px 6px; background: #FFFFFF; color: #17121A}
+.w-out{align-self: flex-end; max-width: 88%; box-sizing: border-box; padding: 15px 20px; border-radius: 22px 22px 6px 22px; background: #FF6B1A; color: #09070A}
+.w-h1{margin: 0; font-family: 'Cabinet Grotesk', sans-serif; font-weight: 900; letter-spacing: -0.045em; line-height: 0.96; text-wrap: balance}
+.w-h2{margin: 0; font-family: 'Cabinet Grotesk', sans-serif; font-weight: 800; font-size: clamp(32px, 4.4vw, 52px); line-height: 1.05; letter-spacing: -0.03em; text-wrap: balance}
+.w-nav{display: inline-flex; align-items: center; min-height: 44px; color: #FFF8F4; text-decoration: none; font-size: 16px}
+.vroot{container-type:inline-size}
+@container (max-width: 760px){.vroot .hero-img{object-position:71% center !important;height:380px !important}.vroot .hero-veil{background:linear-gradient(180deg,rgba(9,7,10,0) 170px,#09070A 375px) !important}.vroot .hero-body{padding-top:330px !important;padding-bottom:48px !important}.vroot .hand-img{object-position:66% top !important;height:400px !important}.vroot .hand-veil{background:linear-gradient(180deg,rgba(9,7,10,0) 180px,#09070A 395px) !important}.vroot .hand-body{padding-top:360px !important;padding-bottom:48px !important}}
+@container (max-width: 760px){.vroot .sc-img{width:100% !important;height:400px !important;object-position:var(--mp,70% center) !important}.vroot .sc-veil{background:linear-gradient(180deg,rgba(9,7,10,0) 190px,#09070A 398px) !important}.vroot .sc-body{padding-top:350px !important;padding-bottom:52px !important}.vroot .sc-done{display:none !important}.vroot header nav{column-gap:15px !important}.vroot .ph-t{font-size:20px !important}.vroot .rad{padding-bottom:230px !important}.vroot .rad-img{top:auto !important;height:260px !important;object-position:62% bottom !important}.vroot .rad-veil{background:linear-gradient(180deg,#09070A calc(100% - 258px),rgba(9,7,10,0) calc(100% - 150px)) !important}.vroot .nt-img{height:360px !important}.vroot .nt-veil{background:linear-gradient(180deg,rgba(9,7,10,0.1) 120px,#09070A 356px) !important}.vroot .nt-body{padding-top:250px !important}}
+@media (prefers-reduced-motion: no-preference){.vroot .sc-img{transition:opacity .3s}}
+@container (max-width: 760px){.vroot .pz{flex-basis:100% !important;min-height:540px !important}}
+@container (max-width: 760px){.vroot .pc{flex-basis:100% !important}.vroot .ncta{display:none !important}}
+
+.w-btn,.w-btn2{transition:filter .15s}.w-btn:hover,.w-btn2:hover{filter:brightness(1.12)}
+.w-nav:hover,.w-foot a:hover{text-decoration:underline;text-underline-offset:5px}
+a:focus-visible,button:focus-visible,summary:focus-visible{outline:3px solid #FF8C40;outline-offset:3px;border-radius:8px}
+#apps :focus-visible,#medida :focus-visible,#sectores :focus-visible,#preguntas :focus-visible{outline-color:#17121A}
+.w-skip{position:absolute;left:-9999px;z-index:20;background:#FFF8F4;color:#17121A;padding:14px 20px}.w-skip:focus{left:12px;top:12px}
+.w-lang{display:inline-flex;align-items:center;justify-content:center;min-width:44px;min-height:44px;color:#FFF8F4;font-weight:500;font-size:15px;text-decoration:none}
+[data-pick][aria-pressed=true]>span:first-child{background:#FF6B1A !important}
+[data-biz]{background:transparent;color:#17121A}[data-biz][aria-pressed=true]{background:#17121A;color:#FFFFFF}
+[data-col]{border:3px solid transparent}[data-col][aria-pressed=true]{border-color:#17121A}
+.w-soon{align-self:flex-start;margin-bottom:12px;padding:5px 14px;border-radius:15px;background:#FFF8F4;color:#17121A;font-weight:500;font-size:15px}
+.w-faq{border-top:1px solid rgba(23,18,26,.25)}.w-faq:last-child{border-bottom:1px solid rgba(23,18,26,.25)}
+.w-faq summary{cursor:pointer;padding:20px 0;font:800 22px/1.25 'Cabinet Grotesk',sans-serif;letter-spacing:-.02em}.w-faq p{margin:0;padding:0 0 24px;font-size:18px;max-width:38em}
+.w-foot{border-top:1px solid rgba(255,248,244,.12)}.w-cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:32px}
+.w-cols h2{margin:0 0 8px;font:800 18px/1.3 'Cabinet Grotesk',sans-serif}.w-foot a{display:flex;align-items:center;min-height:44px;color:#FFF8F4;text-decoration:none;font-size:16px}
+.w-legal{display:flex;flex-wrap:wrap;align-items:center;gap:0 28px;margin-top:32px;padding:12px 0 64px;border-top:1px solid rgba(255,248,244,.12);font-size:15px}.w-legal a{font-size:15px}
+.lf,.lf *{box-sizing:border-box}.lf{max-width:none !important}.lf button.lf-submit{color:#09070A !important;border-radius:10px !important}.lf .lf-legal,.lf .lf-err{font-size:14px !important}.lf input:focus-visible,.lf select:focus-visible{outline:3px solid #FF8C40 !important}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}*{transition:none !important}}

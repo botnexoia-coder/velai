@@ -24,8 +24,9 @@ Velai implanta Vai en cualquier negocio. Vai atiende clientes, gestiona reservas
 Barbería, restaurante, clínica, tienda, inmobiliaria, hotel, taller — cualquier PYME.
 
 == PRECIOS ==
-- Esencial: 1.000 euros setup + 100 euros/mes (1 canal)
-- Profesional: 1.800 euros setup + 120 euros/mes (todos los canales)
+- Esencial: desde 200 euros setup + 49 euros/mes (1 canal, hasta 1.000 mensajes al mes)
+- Profesional: desde 350 euros setup + 89 euros/mes (WhatsApp, web y Messenger, hasta 2.500 mensajes al mes)
+- El setup se puede pagar en 2 o 3 meses. Sin permanencia. Precios sin IVA.
 - Empresa: a medida
 
 == OBJECIONES ==

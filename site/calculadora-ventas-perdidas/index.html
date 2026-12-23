@@ -121,7 +121,7 @@
       <div class="wordmark">vel<span>ai</span></div>
     </a>
     <ul class="nav-links">
-      <li><a href="/#como-funciona">Cómo funciona</a></li>
+      <li><a href="/vai/">Cómo funciona</a></li>
       <li><a href="/#precios">Precios</a></li>
       <li><a href="/calculadora-roi/">Calculadora ROI</a></li>
       <li><a href="/blog/">Blog</a></li>
@@ -194,7 +194,7 @@
       <hr class="rl-divider">
       <div class="rl-compare">
         <div class="row"><span data-i18n="c1">Ventas que se escapan al mes</span><b id="rSales">—</b></div>
-        <div class="row"><span data-i18n="c2">Coste de Vai (plan Esencial)</span><b>100 €/mes</b></div>
+        <div class="row"><span data-i18n="c2">Coste de Vai (plan Esencial)</span><b>49 €/mes</b></div>
       </div>
       <div class="rl-verdict" id="rVerdict"></div>
     </section>
@@ -231,7 +231,7 @@
       ctaDiag:'Hacer el diagnóstico gratis →', ctaWa:'Hablar con Vai', ftRoi:'Calculadora ROI',
       note:'Estimación orientativa: mensajes/día × % sin atender × conversión × ticket medio, sobre 30 días. Cada negocio es distinto; úsala como orden de magnitud, no como promesa.',
       yearTpl:'≈ {v} al año', salesUnit:'/mes',
-      verdict:'Cada mes que esperas regalas <b>{v}</b> a tu competencia. Vai lo recupera por 100 €/mes — se paga <b>{x}× </b>solo con lo que hoy pierdes.'
+      verdict:'Cada mes que esperas regalas <b>{v}</b> a tu competencia. Vai lo recupera por 49 €/mes — se paga <b>{x}× </b>solo con lo que hoy pierdes.'
     },
     en: {
       bcHome:'Home', bcThis:'Lost sales calculator', tag:'Free calculator',
@@ -246,7 +246,7 @@
       ctaDiag:'Take the free diagnosis →', ctaWa:'Chat with Vai', ftRoi:'ROI calculator',
       note:'Rough estimate: messages/day × % unattended × conversion × average ticket, over 30 days. Every business differs; use it as an order of magnitude, not a promise.',
       yearTpl:'≈ {v} per year', salesUnit:'/mo',
-      verdict:'Every month you wait, you hand <b>{v}</b> to your competitors. Vai recovers it for €100/mo — it pays for itself <b>{x}×</b> with what you lose today.'
+      verdict:'Every month you wait, you hand <b>{v}</b> to your competitors. Vai recovers it for €49/mo — it pays for itself <b>{x}×</b> with what you lose today.'
     }
   };
   var lang = (localStorage.getItem('velai-lang') === 'en') ? 'en' : 'es';
@@ -264,7 +264,7 @@
     document.getElementById('rMonth').textContent = money(lost);
     document.getElementById('rYear').textContent = t().yearTpl.replace('{v}', money(lost*12));
     document.getElementById('rSales').textContent = numF(salesLost) + ' ' + t().salesUnit;
-    var x = lost>0 ? Math.max(1, Math.round(lost/100)) : 0;
+    var x = lost>0 ? Math.max(1, Math.round(lost/49)) : 0;
     document.getElementById('rVerdict').innerHTML = t().verdict.replace('{v}', money(lost)).replace('{x}', numF(x));
   }
 
