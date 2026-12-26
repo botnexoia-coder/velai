@@ -1,7 +1,7 @@
 // Integración en modo borrador únicamente. Selección/importe siempre del servidor.
 import { fail, uuid, day, versionOf, digest, canonical, calculateLines } from './fiscal.js';
 const baseQuery=`SELECT j.id,j.version,j.fecha,j.ruta,j.modalidad,j.tarifa,j.paquetes,j.generado,j.facturado,j.cobrado,j.archivada,
- p.factura_id AS borrador_factura_id FROM g_paqueteria_jornadas j LEFT JOIN g_paqueteria_factura_fuentes p ON p.jornada_id=j.id AND p.released_at IS NULL`;
+ CASE WHEN f.estado='borrador' THEN p.factura_id END AS borrador_factura_id, CASE WHEN f.estado IN ('registrada','validada') THEN p.factura_id END AS factura_vinculada_id FROM g_paqueteria_jornadas j LEFT JOIN g_paqueteria_factura_fuentes p ON p.jornada_id=j.id AND p.released_at IS NULL LEFT JOIN g_facturas f ON f.id=p.factura_id`;
 const madridDay=()=>new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Madrid'}).format(new Date());
 export const selectionFields=['entidad_id','tercero_id','desde','hasta','fuentes','incluye_detalle'];
 function period(b){const desde=day(b.desde,true),hasta=day(b.hasta,true);if(desde>hasta||desde.slice(0,7)!==hasta.slice(0,7)||hasta>madridDay())fail('paqueteria_periodo_invalido');return {desde,hasta};}

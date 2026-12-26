@@ -94,8 +94,8 @@ export function normalizeInvoice(b) {
 }
 export function fromRow(row) {
   if (!row) return null;
-  const { lineas_json, snapshot_json, cuenta_cobro_json, request_hash, external_key, paqueteria_borrador, paqueteria_detalle, paqueteria_cancelado, ...item } = row;
-  return { ...item, ...(paqueteria_borrador?{paqueteria_borrador,paqueteria_detalle,paqueteria_cancelado}:{}), lineas: JSON.parse(lineas_json), snapshot: snapshot_json ? JSON.parse(snapshot_json) : null };
+  const { lineas_json, snapshot_json, cuenta_cobro_json, request_hash, external_key, paqueteria_borrador, paqueteria_detalle, paqueteria_cancelado, paqueteria_preparado, paqueteria_finalizado, paqueteria_sha256, ...item } = row;
+  return { ...item, ...(paqueteria_borrador?{paqueteria_borrador,paqueteria_detalle,paqueteria_cancelado,paqueteria_preparado,paqueteria_finalizado,paqueteria_sha256}:{}), lineas: JSON.parse(lineas_json), snapshot: snapshot_json ? JSON.parse(snapshot_json) : null };
 }
 export function scopeOf(input) {
   const s = { entidad_id: textField(input.entidad_id, 100, true), moneda: choice(input.moneda, MONEDAS, 'moneda'), desde: day(input.desde, true), hasta: day(input.hasta, true) };

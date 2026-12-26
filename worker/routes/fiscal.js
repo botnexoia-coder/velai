@@ -1,23 +1,24 @@
 // Registro interno: no emite documentos fiscales ni transmite a Hacienda.
 import { Hono } from 'hono';
 import { listSources, selectionFields, selectionRequest, selection, lotOf, lotStatement, publicAnnex } from '../paqueteria-facturacion.js';
+import { routeAnnexPdf } from '../paqueteria-anexo-pdf.js';
 import { originalPdf } from '../factura-original-pdf.js';
 import { empresaDeCatalogo } from '../catalogos-financieros.js';
 import { DOC_MAX_BYTES, sha256Hex } from '../gestion-financiera.js';
 import { esSocio, partesAdmin } from '../middleware.js';
 import { HttpError, json, NO_STORE, readJson } from '../app.js';
 import { fail, choice, textField, uuid, integer, versionOf, day, canonical, digest, FIELDS, MONEDAS,
-  normalizeInvoice, fromRow, scopeOf, summarize, invoiceIssues, csvSafe, moneyText } from '../fiscal.js';
+  normalizeInvoice, calculateLines, fromRow, scopeOf, summarize, invoiceIssues, csvSafe, moneyText } from '../fiscal.js';
 import { ejercicioDe, numeroDe, SECUENCIA_MAX, reservarNumero, insertarNumerado, errorNumeracion } from '../facturas-numeracion.js';
 
 export const fiscal = new Hono();
 const ROOT = '/api/admin/gestion';
 const SELECT = `SELECT f.*, (SELECT COUNT(*) FROM g_documentos d WHERE d.tipo='factura' AND d.objeto_id=f.id) + (SELECT COUNT(*) FROM g_facturas_original_nativo n WHERE n.factura_id=f.id) AS documentos_count,
   (SELECT COUNT(*) FROM g_documentos d WHERE d.tipo='factura' AND d.objeto_id=f.id AND d.clase='factura') + (SELECT COUNT(*) FROM g_facturas_original_nativo n WHERE n.factura_id=f.id) AS originales_count, EXISTS(SELECT 1 FROM g_facturas_original_nativo n WHERE n.factura_id=f.id) AS original_nativo, EXISTS(SELECT 1 FROM g_paqueteria_factura_lotes p WHERE p.factura_id=f.id) AS paqueteria_borrador,
-  COALESCE((SELECT p.incluye_detalle FROM g_paqueteria_factura_lotes p WHERE p.factura_id=f.id),0) AS paqueteria_detalle, EXISTS(SELECT 1 FROM g_paqueteria_factura_cancelaciones x WHERE x.factura_id=f.id) AS paqueteria_cancelado FROM g_facturas f`;
+  COALESCE((SELECT p.incluye_detalle FROM g_paqueteria_factura_lotes p WHERE p.factura_id=f.id),0) AS paqueteria_detalle, EXISTS(SELECT 1 FROM g_paqueteria_factura_cancelaciones x WHERE x.factura_id=f.id) AS paqueteria_cancelado, EXISTS(SELECT 1 FROM g_paqueteria_factura_preparaciones p WHERE p.factura_id=f.id) AS paqueteria_preparado, EXISTS(SELECT 1 FROM g_paqueteria_factura_finalizaciones x WHERE x.factura_id=f.id) AS paqueteria_finalizado, (SELECT l.snapshot_sha256 FROM g_paqueteria_factura_lotes l WHERE l.factura_id=f.id) AS paqueteria_sha256 FROM g_facturas f`;
 const FILTER = 'f.entidad_id=? AND f.moneda=? AND COALESCE(f.fecha_operacion,f.fecha_emision) BETWEEN ? AND ?';
 const normalizeError = (e) => {
-  for (const code of ['periodo_cerrado', 'periodo_ya_cerrado', 'cierre_desactualizado', 'factura_inmutable', 'cierre_inmutable', 'paqueteria_borrador_protegido', 'paqueteria_seleccion_desactualizada','paqueteria_cancelacion_no_admitida']) if (e.message.includes(code)) throw new HttpError(409, code);
+  for (const code of ['periodo_cerrado', 'periodo_ya_cerrado', 'cierre_desactualizado', 'factura_inmutable', 'cierre_inmutable', 'paqueteria_borrador_protegido', 'paqueteria_seleccion_desactualizada','paqueteria_cancelacion_no_admitida','paqueteria_preparacion_invalida']) if (e.message.includes(code)) throw new HttpError(409, code);
   if (/UNIQUE constraint failed.*external_key/.test(e.message)) throw new HttpError(409, 'factura_externa_duplicada');
   if (/UNIQUE constraint failed.*correccion_de/.test(e.message)) throw new HttpError(409, 'correccion_ya_existe');
   throw e;
@@ -331,6 +332,38 @@ fiscal.post(`${PAQ}/borradores/:id/cancelar`,async c=>{
   }catch(e){const previous=await replay();if(previous)return respond(previous);normalizeError(e)}
   return respond(await replay());
 });
+fiscal.post(`${PAQ}/borradores/:id/preparar-fiscal`,async c=>{
+  const {env,scope,actor,request}=partesAdmin(c);if(!esSocio(env,scope))fail('not_authorized',403);
+  const id=uuid(c.req.param('id')),b=await bodyOf(request,['version','serie','fecha_operacion','iva_bp','revision','confirmado','retencion_cero_confirmada','seleccion_hash']);
+  if(b.confirmado!==true||b.retencion_cero_confirmada!==true)fail('paqueteria_confirmacion_requerida');
+  const version=versionOf(b.version),fecha_operacion=day(b.fecha_operacion,true),revision=textField(b.revision,500,true);
+  if(revision.length<5||b.serie!=='F'||fecha_operacion>madridDay(new Date())||!Array.isArray(b.iva_bp)||b.iva_bp.some(x=>![400,1000,2100].includes(x)))fail('paqueteria_preparacion_invalida',409);
+  const lot=await lotOf(env.DB,id),old=await invoice(env.DB,id);if(!lot||lot.cancelado||old.entidad_id!==env.FACTURACION_INTERNA_ENTIDAD||b.seleccion_hash!==lot.snapshot_sha256)fail('paqueteria_preparacion_invalida',409);
+  const snapshot=JSON.parse(lot.snapshot_json),issuer=await entity(env.DB,old.entidad_id),cliente=await env.DB.prepare('SELECT * FROM g_terceros WHERE id=?').bind(lot.tercero_id).first();
+  if(issuer.tipo!=='sociedad'||issuer.estado!=='activa'||issuer.version!==lot.entidad_version||!issuer.nombre?.trim()||/en constituci[oó]n/i.test(issuer.nombre)||!issuer.nif?.trim()||!issuer.direccion?.trim()||!cliente||cliente.version!==lot.tercero_version||!cliente.nif?.trim()||!cliente.direccion?.trim()||cliente.nombre!==old.contraparte_nombre||cliente.nif!==old.contraparte_nif||cliente.direccion!==old.contraparte_direccion)fail('entidad_fiscal_incompleta',409);
+  if(fecha_operacion<snapshot.fuentes.at(-1).fecha)fail('paqueteria_preparacion_invalida',409);
+  const before=fromRow(old);if(b.iva_bp.length!==before.lineas.length||before.lineas.length>3)fail('paqueteria_preparacion_invalida',409);
+  const computed=calculateLines(before.lineas.map((l,i)=>({...l,iva_bp:b.iva_bp[i],retencion_bp:0})),'ordinaria');
+  if(computed.base!==snapshot.base_provisional)fail('paqueteria_preparacion_invalida',409);
+  const datos={...computed,serie:'F',fecha_operacion,revision},raw=canonical(datos),replay=()=>env.DB.prepare('SELECT * FROM g_paqueteria_factura_preparaciones WHERE factura_id=?').bind(id).first();
+  const respond=async p=>{if(p.version_origen!==version||p.datos_json!==raw)fail('paqueteria_borrador_protegido',409);return json({item:detalle(await invoice(env.DB,id)),anexo_sha256:p.anexo_pdf_sha256},200,NO_STORE)};
+  const prior=await replay();if(prior)return respond(prior);
+  if(old.version!==version||old.estado!=='borrador'||old.origen!=='borrador'||old.numero)fail('paqueteria_preparacion_invalida',409);
+  // Layout preflight using a maximal sample number; never returned or persisted.
+  originalPdf({emisor:issuer,factura:{...before,...computed,nota_fiscal:revision},numero:'F-'+madridDay(new Date()).slice(0,4)+'-999999',fecha_emision:madridDay(new Date()),fecha_operacion,iban:null});
+  const pdf=lot.incluye_detalle?routeAnnexPdf(snapshot,lot.snapshot_sha256):null,sha=pdf?await sha256Hex(new TextEncoder().encode(pdf)):null,now=new Date().toISOString();
+  try{await env.DB.batch([
+    env.DB.prepare('INSERT INTO g_paqueteria_factura_preparaciones(factura_id,version_origen,entidad_version,tercero_version,datos_json,snapshot_sha256,anexo_pdf_base64,anexo_pdf_sha256,actor,fecha) VALUES(?,?,?,?,?,?,?,?,?,?)').bind(id,version,issuer.version,cliente.version,raw,lot.snapshot_sha256,pdf?btoa(pdf):null,sha,actor,now),
+    audit(env.DB,'paqueteria_borrador_preparado_fiscal',id,actor,now,{version_origen:version,seleccion_hash:lot.snapshot_sha256,anexo_pdf_sha256:sha,fecha_operacion,serie:'F',revision,iva_bp:b.iva_bp,retencion_cero_confirmada:true})]);
+  }catch(e){const previous=await replay();if(previous)return respond(previous);normalizeError(e)}
+  return respond(await replay());
+});
+fiscal.get(`${PAQ}/borradores/:id/anexo-pdf`,async c=>{
+ const {env,scope}=partesAdmin(c);if(!esSocio(env,scope))fail('not_authorized',403);const id=uuid(c.req.param('id'));
+ const row=await env.DB.prepare('SELECT p.anexo_pdf_base64,p.anexo_pdf_sha256,fin.numero FROM g_paqueteria_factura_preparaciones p JOIN g_paqueteria_factura_finalizaciones fin ON fin.factura_id=p.factura_id WHERE p.factura_id=?').bind(id).first();
+ if(!row?.anexo_pdf_base64)fail('paqueteria_borrador_no_encontrado',404);const bytes=Uint8Array.from(atob(row.anexo_pdf_base64),x=>x.charCodeAt(0));if(await sha256Hex(bytes)!==row.anexo_pdf_sha256)fail('original_pdf_no_disponible',409);
+ return new Response(bytes,{headers:{...NO_STORE,'Content-Type':'application/pdf','Content-Disposition':`attachment; filename="anexo-rutas-${row.numero}.pdf"`,'X-Content-Type-Options':'nosniff'}});
+});
 fiscal.get(`${PAQ}/borradores/:id/anexo`,async c=>{
   const {env,scope}=partesAdmin(c);if(!esSocio(env,scope))fail('not_authorized',403);const lot=await lotOf(env.DB,uuid(c.req.param('id')));if(!lot)fail('paqueteria_borrador_no_encontrado',404);
   return json({anexo:publicAnnex(lot)},200,NO_STORE);
@@ -355,7 +388,7 @@ fiscal.get(`${ROOT}/facturas/:id`, async (c) => {
   const { env, scope } = partesAdmin(c);
   if (!esSocio(env, scope)) throw new HttpError(403, 'not_authorized');
   const item=detalle(await invoice(env.DB,c.req.param('id')));
-  return json({ item:{...item,emision_nativa_disponible:!item.paqueteria_borrador&&nativeEnabled(env)&&item.entidad_id===env.FACTURACION_INTERNA_ENTIDAD} },200,NO_STORE);
+  return json({ item:{...item,emision_nativa_disponible:(!item.paqueteria_borrador||(item.paqueteria_preparado&&!item.paqueteria_cancelado&&item.estado==='borrador'&&item.lineas.length<=3))&&nativeEnabled(env)&&item.entidad_id===env.FACTURACION_INTERNA_ENTIDAD} },200,NO_STORE);
 });
 fiscal.post(`${ROOT}/facturas`, async (c) => {
   const { env, scope, actor, request } = partesAdmin(c);
@@ -450,7 +483,7 @@ fiscal.post(`${ROOT}/facturas/:id/validar`, async (c) => {
   const { env, scope, actor, request } = partesAdmin(c);
   if (!esSocio(env, scope)) throw new HttpError(403, 'not_authorized');
   const old = await invoice(env.DB, c.req.param('id')), b = await bodyOf(request, ['version', 'iva_deducible', 'revision']);
-  if(old.paqueteria_borrador)fail('paqueteria_borrador_protegido',409);
+  if(old.paqueteria_borrador&&!old.paqueteria_finalizado)fail('paqueteria_borrador_protegido',409);
   if (old.estado === 'validada') fail('factura_inmutable', 409);
   if (old.version !== versionOf(b.version)) fail('version_desactualizada', 409);
   const issuer = await entity(env.DB, old.entidad_id), item = fromRow(old);
@@ -467,7 +500,8 @@ fiscal.post(`${ROOT}/facturas/:id/validar`, async (c) => {
   const revision = textField(b.revision, 2000, true), now = new Date().toISOString();
   const documents = (await env.DB.prepare("SELECT id,sha256,nombre,clase FROM g_documentos WHERE tipo='factura' AND objeto_id=? ORDER BY id").bind(old.id).all()).results;
   const native = old.original_nativo ? await env.DB.prepare('SELECT snapshot_json,pdf_sha256 FROM g_facturas_original_nativo WHERE factura_id=?').bind(old.id).first() : null;
-  const snapshot = { entidad: native?JSON.parse(native.snapshot_json).emisor:{ id: issuer.id, nombre: issuer.nombre, nif: issuer.nif, direccion: issuer.direccion, tipo: issuer.tipo }, ...(native?{original_nativo_sha256:native.pdf_sha256}:{}), factura: { ...item, snapshot: null, estado: 'validada', iva_deducible, revision, version: old.version + 1 }, documentos: documents, revisada_por: actor, revisada_en: now };
+  const paqFinal=old.paqueteria_finalizado?await env.DB.prepare('SELECT original_sha256,anexo_pdf_sha256 FROM g_paqueteria_factura_finalizaciones WHERE factura_id=?').bind(old.id).first():null;
+  const snapshot = { ...(paqFinal?{paqueteria_anexo_sha256:paqFinal.anexo_pdf_sha256,paqueteria_snapshot_sha256:old.paqueteria_sha256}:{}), entidad: native?JSON.parse(native.snapshot_json).emisor:{ id: issuer.id, nombre: issuer.nombre, nif: issuer.nif, direccion: issuer.direccion, tipo: issuer.tipo }, ...(native?{original_nativo_sha256:native.pdf_sha256}:{}), factura: { ...item, snapshot: null, estado: 'validada', iva_deducible, revision, version: old.version + 1 }, documentos: documents, revisada_por: actor, revisada_en: now };
   try {
     const result = await env.DB.batch([
       env.DB.prepare(`UPDATE g_facturas SET estado='validada',iva_deducible=?,revision=?,snapshot_json=?,version=version+1,updated_by=?,updated_at=?
@@ -501,14 +535,17 @@ fiscal.post(`${ROOT}/facturas/:id/emitir`, async (c) => {
   const { env, scope, actor, request } = partesAdmin(c);
   if (!esSocio(env, scope)) throw new HttpError(403, 'not_authorized');
   if (!nativeEnabled(env)) fail('emision_fiscal_no_configurada',409);
-  const id=uuid(c.req.param('id')),b=await bodyOf(request,['version','confirmado']);
+  const id=uuid(c.req.param('id')),b=await bodyOf(request,['version','confirmado','paqueteria_sha256']);
   if(b.confirmado!==true)fail('emision_confirmacion_requerida');
   const version=versionOf(b.version);
   const respond=async row=>json({item:detalle(await invoice(env.DB,id)),original:{numero:row.numero,sha256:row.pdf_sha256}},200,NO_STORE);
+  const linked=await lotOf(env.DB,id);const linkedPrep=linked?await env.DB.prepare('SELECT anexo_pdf_sha256 FROM g_paqueteria_factura_preparaciones WHERE factura_id=?').bind(id).first():null;
+  if(linked&&(linked.cancelado||b.paqueteria_sha256!==linked.snapshot_sha256))fail('paqueteria_borrador_protegido',409);
+  if(!linked&&b.paqueteria_sha256!==undefined)fail('campo_no_editable');
   const previous=await nativeOriginal(env.DB,id);
   if(previous){if(previous.entidad_id!==env.FACTURACION_INTERNA_ENTIDAD)fail('emision_fiscal_no_configurada',409);if(previous.version_origen!==version)fail('version_desactualizada',409);return respond(previous);}
   const old=await invoice(env.DB,id),issuer=await entity(env.DB,old.entidad_id),f=fromRow(old);
-  if(old.paqueteria_borrador)fail('paqueteria_borrador_protegido',409);
+  if(old.paqueteria_borrador&&(!old.paqueteria_preparado||old.paqueteria_cancelado))fail('paqueteria_borrador_protegido',409);
   if(old.entidad_id!==env.FACTURACION_INTERNA_ENTIDAD)fail('emision_fiscal_no_configurada',409);
   if(old.version!==version)fail('version_desactualizada',409);
   if(old.origen!=='borrador'||old.estado!=='borrador'||old.tipo!=='emitida'||old.numero||old.clase!=='ordinaria'||!['ALQ','F'].includes(old.serie_borrador)||old.moneda!=='EUR'||old.correccion_de) fail('emision_no_admitida',409);
@@ -539,7 +576,7 @@ fiscal.post(`${ROOT}/facturas/:id/emitir`, async (c) => {
       await env.DB.batch([
         env.DB.prepare(`INSERT INTO g_facturas_original_nativo (factura_id,entidad_id,version_origen,version_emisor,prefijo,ejercicio,secuencia,numero,fecha_emision,fecha_operacion,external_key,pdf_base64,pdf_sha256,snapshot_json,actor,created_at)
           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(id,old.entidad_id,version,issuer.version,prefijo,ejercicio,secuencia,candidate,hoy,operacion,key,btoa(pdf),sha,canonical(payload),actor,now),
-        audit(env.DB,'factura_emitida_interna',id,actor,now,{numero:candidate,fecha_emision:hoy,fecha_operacion:operacion,pdf_sha256:sha,uso_propio_confirmado:true,version_borrador:version})
+        audit(env.DB,'factura_emitida_interna',id,actor,now,{numero:candidate,fecha_emision:hoy,fecha_operacion:operacion,pdf_sha256:sha,uso_propio_confirmado:true,version_borrador:version,...(linked?{paqueteria_snapshot_sha256:linked.snapshot_sha256,paqueteria_anexo_sha256:linkedPrep?.anexo_pdf_sha256??null}: {})})
       ]);
       return respond(await nativeOriginal(env.DB,id));
     }catch(error){

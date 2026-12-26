@@ -32,3 +32,6 @@ it('propuesta agrupa días o paquetes por tarifa sin duplicar registros facturad
 it('separa reserva del facturado y no propone dos veces una jornada reservada',()=>{
  const rows=[jornada({id:'1',facturado:0,borrador_factura_id:'borrador'}),jornada({id:'2',facturado:0})];const s=resumenJornadas(rows);expect(s.facturado.known).toBe(0);expect(s.porFacturar.known).toBe(20000);expect(s.reservado.known).toBe(10000);expect(s.sinBorrador.known).toBe(10000);expect(lineasFactura(rows,'id:cliente-qa')?.total).toBe(10000);
 });
+it('por cobrar se calcula sobre facturado, no generado ni reservado; desconocido sigue desconocido',()=>{
+ const s=resumenJornadas([jornada({id:'1',facturado:10000,cobrado:2000}),jornada({id:'2',facturado:5000,cobrado:null}),jornada({id:'3',facturado:0,cobrado:0,borrador_factura_id:'borrador'})]);expect(s.porCobrar).toEqual({known:8000,unknown:1});expect(s.facturado.known).toBe(15000);
+});

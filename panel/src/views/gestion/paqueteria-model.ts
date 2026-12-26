@@ -3,7 +3,7 @@ export interface Jornada {
  conductor_id:string|null;conductor:string;conductor_clave:string;ruta:string|null;
  modalidad:'jornada'|'paquete';tarifa:number|null;paquetes:number|null;
  generado:number|null;facturado:number;cobrado:number|null;coste:number|null;pagado:number|null;
- nota:string|null;archivada:number;version:number;borrador_factura_id?:string|null;
+ nota:string|null;archivada:number;version:number;borrador_factura_id?:string|null;factura_vinculada_id?:string|null;
 }
 export interface Cifra {known:number;unknown:number}
 const sum=(rows:Jornada[],f:(r:Jornada)=>number|null):Cifra=>rows.reduce((s,r)=>{const n=f(r);return n===null?{...s,unknown:s.unknown+1}:{...s,known:s.known+n}}, {known:0,unknown:0});
@@ -11,7 +11,7 @@ export function resumenJornadas(all:Jornada[]) {
  const rows=all.filter(r=>!r.archivada);
  return {jornadas:rows.length,generado:sum(rows,r=>r.generado),facturado:sum(rows,r=>r.facturado),
   porFacturar:sum(rows,r=>r.generado===null?null:r.generado-r.facturado),reservado:sum(rows.filter(r=>r.borrador_factura_id),r=>r.generado),sinBorrador:sum(rows.filter(r=>!r.borrador_factura_id),r=>r.generado===null?null:r.generado-r.facturado),cobrado:sum(rows,r=>r.cobrado),
-  porCobrar:sum(rows,r=>r.generado===null||r.cobrado===null?null:r.generado-r.cobrado),
+  porCobrar:sum(rows.filter(r=>r.facturado>0),r=>r.cobrado===null?null:Math.max(0,r.facturado-r.cobrado)),
   coste:sum(rows,r=>r.coste),pagado:sum(rows,r=>r.pagado),
   pendiente:sum(rows,r=>r.coste===null||r.pagado===null?null:r.coste-r.pagado),
   margen:sum(rows,r=>r.generado===null||r.coste===null?null:r.generado-r.coste)};
