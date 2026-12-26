@@ -1,5 +1,6 @@
 // Registro interno: no emite documentos fiscales ni transmite a Hacienda.
 import { Hono } from 'hono';
+import { listSources, selectionFields, selectionRequest, selection, lotOf, lotStatement, publicAnnex } from '../paqueteria-facturacion.js';
 import { originalPdf } from '../factura-original-pdf.js';
 import { empresaDeCatalogo } from '../catalogos-financieros.js';
 import { DOC_MAX_BYTES, sha256Hex } from '../gestion-financiera.js';
@@ -12,10 +13,11 @@ import { ejercicioDe, numeroDe, SECUENCIA_MAX, reservarNumero, insertarNumerado,
 export const fiscal = new Hono();
 const ROOT = '/api/admin/gestion';
 const SELECT = `SELECT f.*, (SELECT COUNT(*) FROM g_documentos d WHERE d.tipo='factura' AND d.objeto_id=f.id) + (SELECT COUNT(*) FROM g_facturas_original_nativo n WHERE n.factura_id=f.id) AS documentos_count,
-  (SELECT COUNT(*) FROM g_documentos d WHERE d.tipo='factura' AND d.objeto_id=f.id AND d.clase='factura') + (SELECT COUNT(*) FROM g_facturas_original_nativo n WHERE n.factura_id=f.id) AS originales_count, EXISTS(SELECT 1 FROM g_facturas_original_nativo n WHERE n.factura_id=f.id) AS original_nativo FROM g_facturas f`;
+  (SELECT COUNT(*) FROM g_documentos d WHERE d.tipo='factura' AND d.objeto_id=f.id AND d.clase='factura') + (SELECT COUNT(*) FROM g_facturas_original_nativo n WHERE n.factura_id=f.id) AS originales_count, EXISTS(SELECT 1 FROM g_facturas_original_nativo n WHERE n.factura_id=f.id) AS original_nativo, EXISTS(SELECT 1 FROM g_paqueteria_factura_lotes p WHERE p.factura_id=f.id) AS paqueteria_borrador,
+  COALESCE((SELECT p.incluye_detalle FROM g_paqueteria_factura_lotes p WHERE p.factura_id=f.id),0) AS paqueteria_detalle, EXISTS(SELECT 1 FROM g_paqueteria_factura_cancelaciones x WHERE x.factura_id=f.id) AS paqueteria_cancelado FROM g_facturas f`;
 const FILTER = 'f.entidad_id=? AND f.moneda=? AND COALESCE(f.fecha_operacion,f.fecha_emision) BETWEEN ? AND ?';
 const normalizeError = (e) => {
-  for (const code of ['periodo_cerrado', 'periodo_ya_cerrado', 'cierre_desactualizado', 'factura_inmutable', 'cierre_inmutable']) if (e.message.includes(code)) throw new HttpError(409, code);
+  for (const code of ['periodo_cerrado', 'periodo_ya_cerrado', 'cierre_desactualizado', 'factura_inmutable', 'cierre_inmutable', 'paqueteria_borrador_protegido', 'paqueteria_seleccion_desactualizada','paqueteria_cancelacion_no_admitida']) if (e.message.includes(code)) throw new HttpError(409, code);
   if (/UNIQUE constraint failed.*external_key/.test(e.message)) throw new HttpError(409, 'factura_externa_duplicada');
   if (/UNIQUE constraint failed.*correccion_de/.test(e.message)) throw new HttpError(409, 'correccion_ya_existe');
   throw e;
@@ -66,11 +68,12 @@ async function externalKey(item) {
 }
 const WRITE_FIELDS = FIELDS.filter((k) => k !== 'lineas');
 function valuesOf(item) { return { ...Object.fromEntries(WRITE_FIELDS.map((k) => [k, item[k] ?? null])), base: item.base, iva: item.iva, retencion: item.retencion, total: item.total, lineas_json: JSON.stringify(item.lineas) }; }
-async function create(db, b, actor, correction = null) {
+async function create(db, b, actor, correction = null, extras = null) {
   const id = uuid(b.id), item = normalizeInvoice(b), pick=cuentaChoice(b.cuenta_cobro,item), transfer=modoTransferencia(b.pago_transferencia,item,!!pick), request_hash = await digest({ ...item, ...(pick?{cuenta_cobro:pick}:{}), ...(transfer?{pago_transferencia:true}:{}), correccion_de: correction?.id ?? null, motivo_correccion: b.motivo ?? null });
   const previous = await db.prepare('SELECT * FROM g_facturas WHERE id=?').bind(id).first();
   if (previous) {
     if (previous.request_hash !== request_hash) fail('id_reutilizado', 409);
+    if(extras)await extras.verify(id);
     return { item: detalle(await invoice(db, id)), status: 200 };
   }
   await linkedRecords(db, item, correction);
@@ -84,12 +87,14 @@ async function create(db, b, actor, correction = null) {
     await db.batch([
       db.prepare(`INSERT INTO g_facturas (${keys.join(',')}) VALUES (${keys.map(() => '?').join(',')})`).bind(...Object.values(record)),
       audit(db, correction ? 'factura_correccion' : 'factura_alta', id, actor, now, { estado: item.estado, correccion_de: correction?.id ?? null }),
+      ...(extras?await extras.statements(id,now):[]),
     ]);
   } catch (e) {
     // Un POST concurrente idéntico devuelve el mismo recurso. Nunca repite la caja.
     const concurrent = await db.prepare('SELECT * FROM g_facturas WHERE id=?').bind(id).first();
     if (concurrent) {
       if (concurrent.request_hash !== request_hash) fail('id_reutilizado', 409);
+      if(extras)await extras.verify(id);
       return { item: detalle(await invoice(db, id)), status: 200 };
     }
     normalizeError(e);
@@ -283,6 +288,54 @@ fiscal.post(`${ROOT}/borradores-factura/vista-previa`,async c=>{
   return json({item:{...item,cuenta_cobro:bank,pago_transferencia:+transfer},emisor:{nombre:e.nombre,nif:e.nif,direccion:e.direccion}},200,NO_STORE);
 });
 
+// Paquetería: nuevo flujo exclusivamente de borrador, sin numeración/caja/emisión.
+const PAQ=`${ROOT}/paqueteria/facturacion`;
+fiscal.get(`${PAQ}/jornadas`,async c=>{
+  const {env,scope,url}=partesAdmin(c);if(!esSocio(env,scope))fail('not_authorized',403);
+  return json(await listSources(env.DB,Object.fromEntries(url.searchParams)),200,NO_STORE);
+});
+fiscal.post(`${PAQ}/vista-previa`,async c=>{
+  const {env,scope,request}=partesAdmin(c);if(!esSocio(env,scope))fail('not_authorized',403);
+  const s=await selection(env.DB,await bodyOf(request,selectionFields));
+  return json({seleccion_hash:s.seleccion_hash,base_provisional:s.snapshot.base_provisional,lineas:s.lineas,grupos:s.snapshot.grupos,fuentes:s.snapshot.fuentes.map(({id,version,fecha,ruta,modalidad,tarifa,paquetes,cantidad,subtotal})=>({id,version,fecha,ruta,modalidad,tarifa,paquetes,cantidad,subtotal})),cliente:s.snapshot.cliente},200,NO_STORE);
+});
+fiscal.post(`${PAQ}/borradores`,async c=>{
+  const {env,scope,actor,request}=partesAdmin(c);if(!esSocio(env,scope))fail('not_authorized',403);
+  const b=await bodyOf(request,['id',...selectionFields,'seleccion_hash','confirmado','tarifa_base_confirmada']);
+  if(b.confirmado!==true||b.tarifa_base_confirmada!==true)fail('paqueteria_confirmacion_requerida');
+  const id=uuid(b.id),req=selectionRequest(b);
+  if(typeof b.seleccion_hash!=='string'||!/^[a-f0-9]{64}$/.test(b.seleccion_hash))fail('paqueteria_seleccion_invalida');
+  const hash=await digest({req,seleccion_hash:b.seleccion_hash,confirmado:true,tarifa_base_confirmada:true});
+  const verify=async id=>{const prev=await lotOf(env.DB,id);if(!prev||prev.request_hash!==hash)fail('id_reutilizado',409);return prev;};
+  const prior=await lotOf(env.DB,id);if(prior){await verify(id);return json({item:detalle(await invoice(env.DB,id)),anexo:publicAnnex(prior)},200,NO_STORE);}
+  // Un UUID ocupado por una factura ordinaria nunca se adopta como lote.
+  if(await env.DB.prepare('SELECT id FROM g_facturas WHERE id=?').bind(id).first()){const replay=await verify(id);return json({item:detalle(await invoice(env.DB,id)),anexo:publicAnnex(replay)},200,NO_STORE)}
+  let sel;try{sel=await selection(env.DB,req)}catch(e){const replay=await lotOf(env.DB,id);if(replay){await verify(id);return json({item:detalle(await invoice(env.DB,id)),anexo:publicAnnex(replay)},200,NO_STORE)}throw e;}
+  if(sel.seleccion_hash!==b.seleccion_hash)fail('paqueteria_seleccion_desactualizada',409);
+  const cliente=sel.scope.cliente;
+  const invoiceBody={id,entidad_id:req.entidad_id,negocio:'velai',tipo:'emitida',estado:'borrador',origen:'borrador',clase:'ordinaria',tratamiento_fiscal:'pendiente',numero:null,fecha_emision:null,fecha_operacion:null,moneda:'EUR',contraparte_nombre:cliente.nombre,contraparte_nif:cliente.nif,contraparte_direccion:cliente.direccion,lineas:sel.lineas,serie_borrador:null};
+  const result=await create(env.DB,invoiceBody,actor,null,{verify,statements:async(id,now)=>[await lotStatement(env.DB,id,sel,hash,actor,now),audit(env.DB,'paqueteria_borrador_reservado',id,actor,now,{fuentes:req.fuentes,seleccion_hash:sel.seleccion_hash,tarifa_base_confirmada:true,detalle:req.incluye_detalle})]});
+  return json({item:result.item,anexo:publicAnnex(await verify(id))},result.status,NO_STORE);
+});
+fiscal.post(`${PAQ}/borradores/:id/cancelar`,async c=>{
+  const {env,scope,actor,request}=partesAdmin(c);if(!esSocio(env,scope))fail('not_authorized',403);
+  const id=uuid(c.req.param('id')),b=await bodyOf(request,['version','motivo','confirmado']);
+  if(b.confirmado!==true)fail('paqueteria_confirmacion_requerida');const version=versionOf(b.version),motivo=textField(b.motivo,2000,true);
+  if(motivo.length<5)fail('motivo_insuficiente');
+  const replay=()=>env.DB.prepare('SELECT version_origen,motivo FROM g_paqueteria_factura_cancelaciones WHERE factura_id=?').bind(id).first();
+  const respond=async prior=>{if(prior.version_origen!==version||prior.motivo!==motivo)fail('paqueteria_borrador_protegido',409);return json({item:detalle(await invoice(env.DB,id)),anexo:publicAnnex(await lotOf(env.DB,id))},200,NO_STORE)};
+  const prior=await replay();if(prior)return respond(prior);const lot=await lotOf(env.DB,id);if(!lot)fail('paqueteria_borrador_no_encontrado',404);
+  const now=new Date().toISOString();try{await env.DB.batch([
+    env.DB.prepare('INSERT INTO g_paqueteria_factura_cancelaciones(factura_id,version_origen,motivo,actor,fecha) VALUES(?,?,?,?,?)').bind(id,version,motivo,actor,now),
+    audit(env.DB,'paqueteria_borrador_cancelado',id,actor,now,{version_origen:version,motivo,seleccion_hash:lot.snapshot_sha256})]);
+  }catch(e){const previous=await replay();if(previous)return respond(previous);normalizeError(e)}
+  return respond(await replay());
+});
+fiscal.get(`${PAQ}/borradores/:id/anexo`,async c=>{
+  const {env,scope}=partesAdmin(c);if(!esSocio(env,scope))fail('not_authorized',403);const lot=await lotOf(env.DB,uuid(c.req.param('id')));if(!lot)fail('paqueteria_borrador_no_encontrado',404);
+  return json({anexo:publicAnnex(lot)},200,NO_STORE);
+});
+
 fiscal.get(`${ROOT}/facturas`, async (c) => {
   const { env, scope, url } = partesAdmin(c);
   if (!esSocio(env, scope)) throw new HttpError(403, 'not_authorized');
@@ -302,7 +355,7 @@ fiscal.get(`${ROOT}/facturas/:id`, async (c) => {
   const { env, scope } = partesAdmin(c);
   if (!esSocio(env, scope)) throw new HttpError(403, 'not_authorized');
   const item=detalle(await invoice(env.DB,c.req.param('id')));
-  return json({ item:{...item,emision_nativa_disponible:nativeEnabled(env)&&item.entidad_id===env.FACTURACION_INTERNA_ENTIDAD} },200,NO_STORE);
+  return json({ item:{...item,emision_nativa_disponible:!item.paqueteria_borrador&&nativeEnabled(env)&&item.entidad_id===env.FACTURACION_INTERNA_ENTIDAD} },200,NO_STORE);
 });
 fiscal.post(`${ROOT}/facturas`, async (c) => {
   const { env, scope, actor, request } = partesAdmin(c);
@@ -314,6 +367,7 @@ fiscal.patch(`${ROOT}/facturas/:id`, async (c) => {
   const { env, scope, actor, request } = partesAdmin(c);
   if (!esSocio(env, scope)) throw new HttpError(403, 'not_authorized');
   const old = await invoice(env.DB, c.req.param('id')), b = await bodyOf(request, ['version', ...FIELDS,'cuenta_cobro','pago_transferencia']);
+  if(old.paqueteria_borrador)fail('paqueteria_borrador_protegido',409);
   if (old.estado === 'validada'||old.original_nativo) fail('factura_inmutable', 409);
   if (old.version !== versionOf(b.version)) fail('version_desactualizada', 409);
   const next = normalizeInvoice({ ...fromRow(old), ...b });
@@ -348,6 +402,7 @@ fiscal.post(`${ROOT}/facturas/:id/registrar-original`, async (c) => {
   const { env, scope, actor, request } = partesAdmin(c);
   if (!esSocio(env, scope)) throw new HttpError(403, 'not_authorized');
   const old = await invoice(env.DB, c.req.param('id'));
+  if(old.paqueteria_borrador)fail('paqueteria_borrador_protegido',409);
   const b = await bodyOf(request, ['version','documento_id','numero','fecha_emision','fecha_operacion','proveedor_emision','confirmado']);
   if (b.confirmado !== true) fail('original_confirmacion_requerida');
   const version = versionOf(b.version), documento_id = uuid(b.documento_id), numero = textField(b.numero,100,true);
@@ -395,6 +450,7 @@ fiscal.post(`${ROOT}/facturas/:id/validar`, async (c) => {
   const { env, scope, actor, request } = partesAdmin(c);
   if (!esSocio(env, scope)) throw new HttpError(403, 'not_authorized');
   const old = await invoice(env.DB, c.req.param('id')), b = await bodyOf(request, ['version', 'iva_deducible', 'revision']);
+  if(old.paqueteria_borrador)fail('paqueteria_borrador_protegido',409);
   if (old.estado === 'validada') fail('factura_inmutable', 409);
   if (old.version !== versionOf(b.version)) fail('version_desactualizada', 409);
   const issuer = await entity(env.DB, old.entidad_id), item = fromRow(old);
@@ -452,6 +508,7 @@ fiscal.post(`${ROOT}/facturas/:id/emitir`, async (c) => {
   const previous=await nativeOriginal(env.DB,id);
   if(previous){if(previous.entidad_id!==env.FACTURACION_INTERNA_ENTIDAD)fail('emision_fiscal_no_configurada',409);if(previous.version_origen!==version)fail('version_desactualizada',409);return respond(previous);}
   const old=await invoice(env.DB,id),issuer=await entity(env.DB,old.entidad_id),f=fromRow(old);
+  if(old.paqueteria_borrador)fail('paqueteria_borrador_protegido',409);
   if(old.entidad_id!==env.FACTURACION_INTERNA_ENTIDAD)fail('emision_fiscal_no_configurada',409);
   if(old.version!==version)fail('version_desactualizada',409);
   if(old.origen!=='borrador'||old.estado!=='borrador'||old.tipo!=='emitida'||old.numero||old.clase!=='ordinaria'||!['ALQ','F'].includes(old.serie_borrador)||old.moneda!=='EUR'||old.correccion_de) fail('emision_no_admitida',409);
@@ -527,6 +584,7 @@ fiscal.post(`${ROOT}/facturas/:id/pruebas`, async (c) => {
     return json({ item: pruebaItem(previa) }, 200, NO_STORE);
   }
   const old = await invoice(env.DB, facturaId);
+  if(old.paqueteria_borrador)fail('paqueteria_borrador_protegido',409);
   if (old.origen !== 'borrador' || old.tipo !== 'emitida') fail('prueba_solo_borrador_emitida', 409);
   if (old.version !== version) fail('version_desactualizada', 409);
   const issuer = await entity(env.DB, old.entidad_id), now = new Date().toISOString();
@@ -595,8 +653,8 @@ fiscal.get(`${ROOT}/fiscal/export.csv`, async (c) => {
   for (const f of items) {
     const included = f.estado === 'validada' && !replaced.has(f.id), frozenEntity = f.snapshot?.entidad ?? e;
     f.lineas.forEach((l, index) => {
-      const row = { registro: included ? 'LIBRO_INTERNO' : 'INCIDENCIA', entidad_id: f.entidad_id, entidad_nombre: frozenEntity.nombre, entidad_nif: frozenEntity.nif,
-        moneda: f.moneda, id: f.id, tipo: f.tipo, negocio: f.negocio, estado: f.estado, incluida_en_totales: included ? 'SI' : 'NO', numero_externo: f.numero,
+      const row = { registro: f.paqueteria_cancelado?'HISTORICO_CANCELADO':included ? 'LIBRO_INTERNO' : 'INCIDENCIA', entidad_id: f.entidad_id, entidad_nombre: frozenEntity.nombre, entidad_nif: frozenEntity.nif,
+        moneda: f.moneda, id: f.id, tipo: f.tipo, negocio: f.negocio, estado: f.paqueteria_cancelado?'cancelado':f.estado, incluida_en_totales: included ? 'SI' : 'NO', numero_externo: f.numero,
         fecha_emision: f.fecha_emision, fecha_operacion: f.fecha_operacion, fecha_recepcion: f.fecha_recepcion, contraparte_nombre: f.contraparte_nombre, contraparte_nif: f.contraparte_nif,
         contraparte_direccion: f.contraparte_direccion, tratamiento_fiscal: f.tratamiento_fiscal, nota_fiscal: f.nota_fiscal,
         linea: index + 1, descripcion: l.descripcion, cantidad: l.cantidad, precio_unitario: moneyText(l.precio_unitario, f.moneda), descuento: moneyText(l.descuento, f.moneda),
@@ -608,7 +666,7 @@ fiscal.get(`${ROOT}/fiscal/export.csv`, async (c) => {
       rows.push(keys.map((key) => numeric.has(key) && /^-?\d+(?:\.\d+)?$/.test(String(row[key])) ? `"${row[key]}"` : csvSafe(row[key])).join(','));
     });
   }
-  const undated = await env.DB.prepare('SELECT COUNT(*) AS n FROM g_facturas WHERE entidad_id=? AND moneda=? AND fecha_emision IS NULL AND fecha_operacion IS NULL').bind(s.entidad_id, s.moneda).first();
+  const undated = await env.DB.prepare('SELECT COUNT(*) AS n FROM g_facturas WHERE entidad_id=? AND moneda=? AND fecha_emision IS NULL AND fecha_operacion IS NULL AND NOT EXISTS (SELECT 1 FROM g_paqueteria_factura_cancelaciones c WHERE c.factura_id=g_facturas.id)').bind(s.entidad_id, s.moneda).first();
   if (undated.n) {
     const notice = { registro: 'AVISO_SIN_FECHA', entidad_id: e.id, entidad_nombre: e.nombre, entidad_nif: e.nif, moneda: s.moneda, incluida_en_totales: 'NO',
       incidencias: `${undated.n} registros sin fecha no asignados al periodo; completar la fecha y repetir la exportacion.` };
@@ -641,7 +699,7 @@ fiscal.post(`${ROOT}/cierres`, async (c) => {
   const e = await entity(env.DB, s.entidad_id);
   if (e.tipo === 'promotores' || e.estado !== 'activa' || !e.nif || !e.direccion) fail('entidad_fiscal_incompleta', 409);
   const items = await rangeRows(env.DB, s), summary = summarize(items, s);
-  const undated = await env.DB.prepare('SELECT COUNT(*) AS n FROM g_facturas WHERE entidad_id=? AND moneda=? AND fecha_emision IS NULL AND fecha_operacion IS NULL').bind(s.entidad_id, s.moneda).first();
+  const undated = await env.DB.prepare('SELECT COUNT(*) AS n FROM g_facturas WHERE entidad_id=? AND moneda=? AND fecha_emision IS NULL AND fecha_operacion IS NULL AND NOT EXISTS (SELECT 1 FROM g_paqueteria_factura_cancelaciones c WHERE c.factura_id=g_facturas.id)').bind(s.entidad_id, s.moneda).first();
   if ((summary.incidencias.length || undated.n) && b.aceptar_pendientes !== true) fail('cierre_con_pendientes', 409);
   const now = new Date().toISOString(), snapshot = { entidad: { id: e.id, nombre: e.nombre, nif: e.nif, direccion: e.direccion }, ...summary, sin_fecha: undated.n, facturas: items, generado_por: actor, generado_en: now }, raw = canonical(snapshot), sha = await digest(raw);
   if (new TextEncoder().encode(raw).length > 1024 * 1024) fail('snapshot_grande_dividir_periodo', 409);

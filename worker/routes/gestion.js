@@ -827,6 +827,7 @@ gestion.post(`${BASE}/documentos`, async (c) => {
   if (d.clase === 'foto' && !formato.mime.startsWith('image/')) fail('foto_invalida');
   d.nombre = nombreSeguro(typeof form.get('nombre') === 'string' ? form.get('nombre') : archivo.name, formato.ext);
   if (!await objetoExiste(env, d.tipo, d.objeto_id)) throw new HttpError(404, 'not_found');
+  if(d.tipo==='factura'&&await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='g_paqueteria_factura_lotes'").first()&&await env.DB.prepare('SELECT factura_id FROM g_paqueteria_factura_lotes WHERE factura_id=?').bind(d.objeto_id).first())throw new HttpError(409,'paqueteria_borrador_protegido');
   d.sha256 = await sha256Hex(bytes);
   const h = await huella(d);
   const previa = await env.DB.prepare('SELECT ruta,huella,resultado_id FROM g_idempotencia WHERE clave=?').bind(d.id).first();

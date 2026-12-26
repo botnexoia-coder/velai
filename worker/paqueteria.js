@@ -7,7 +7,7 @@ export const paqueteria = new Hono();
 const BASE='/api/admin/gestion/paqueteria';
 const TABLE='g_paqueteria_jornadas';
 const FIELDS=['fecha','tercero_id','empresa','conductor_id','conductor','ruta','modalidad','tarifa','paquetes','facturado','cobrado','coste','pagado','nota','archivada'];
-const SELECT='id,fecha,tercero_id,empresa,empresa_clave,conductor_id,conductor,conductor_clave,ruta,modalidad,tarifa,paquetes,generado,facturado,cobrado,coste,pagado,nota,archivada,version';
+const SELECT='id,fecha,tercero_id,empresa,empresa_clave,conductor_id,conductor,conductor_clave,ruta,modalidad,tarifa,paquetes,generado,facturado,cobrado,coste,pagado,nota,archivada,version,(SELECT factura_id FROM g_paqueteria_factura_fuentes f WHERE f.jornada_id=g_paqueteria_jornadas.id AND f.released_at IS NULL) AS borrador_factura_id';
 function abrir(c) {
  const partes=partesAdmin(c);
  if (!esSocio(partes.env,partes.scope)) throw new HttpError(403,'not_authorized');
@@ -109,6 +109,7 @@ paqueteria.patch(BASE+'/:id',async c=>{
   if(version!==old.version) fail('version_conflicto',409);
   const d=await referencias(env,validar(b,old),old);
   const campos=COLS.filter(k=>old[k]!==d[k]);
+  if(old.borrador_factura_id&&campos.some(k=>['fecha','tercero_id','empresa','empresa_clave','ruta','modalidad','tarifa','paquetes','generado','facturado','archivada'].includes(k)))fail('paqueteria_jornada_reservada',409);
   // Trigger exige versión siguiente incluso si dos sesiones llegan a la vez;
   // el batch de idempotencia/auditoría se revierte entero si perdió la carrera.
   return [env.DB.prepare(`UPDATE ${TABLE} SET ${COLS.map(k=>k+'=?').join(',')},version=?,updated_at=? WHERE id=?`).bind(...COLS.map(k=>d[k]),version+1,now,id),

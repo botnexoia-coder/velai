@@ -94,8 +94,8 @@ export function normalizeInvoice(b) {
 }
 export function fromRow(row) {
   if (!row) return null;
-  const { lineas_json, snapshot_json, cuenta_cobro_json, request_hash, external_key, ...item } = row;
-  return { ...item, lineas: JSON.parse(lineas_json), snapshot: snapshot_json ? JSON.parse(snapshot_json) : null };
+  const { lineas_json, snapshot_json, cuenta_cobro_json, request_hash, external_key, paqueteria_borrador, paqueteria_detalle, paqueteria_cancelado, ...item } = row;
+  return { ...item, ...(paqueteria_borrador?{paqueteria_borrador,paqueteria_detalle,paqueteria_cancelado}:{}), lineas: JSON.parse(lineas_json), snapshot: snapshot_json ? JSON.parse(snapshot_json) : null };
 }
 export function scopeOf(input) {
   const s = { entidad_id: textField(input.entidad_id, 100, true), moneda: choice(input.moneda, MONEDAS, 'moneda'), desde: day(input.desde, true), hasta: day(input.hasta, true) };
@@ -104,6 +104,7 @@ export function scopeOf(input) {
   return s;
 }
 export function invoiceIssues(item) {
+  if(item.paqueteria_cancelado)return [];
   const issues = [];
   if (item.estado !== 'validada') issues.push('pendiente_revision');
   if (item.origen !== 'externa') issues.push('borrador_sin_valor_fiscal');
@@ -127,7 +128,7 @@ export function summarize(items, ambito) {
   }
   totales.saldo_iva_provisional = totales.iva_repercutido - totales.iva_deducible;
   return { ambito, totales, validadas: valid.length, pendientes: current.filter((x) => x.estado === 'registrada').length,
-    borradores: current.filter((x) => x.estado === 'borrador').length, incidencias: current.flatMap((x) => invoiceIssues(x).map((codigo) => ({ id: x.id, codigo }))),
+    borradores: current.filter((x) => x.estado === 'borrador'&&!x.paqueteria_cancelado).length, incidencias: current.flatMap((x) => invoiceIssues(x).map((codigo) => ({ id: x.id, codigo }))),
     alcance: 'Libro interno para asesoría. Proyección provisional, no declaración presentada ni formato AEAT validado.' };
 }
 export function csvSafe(value) {

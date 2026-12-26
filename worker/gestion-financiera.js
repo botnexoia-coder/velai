@@ -354,7 +354,7 @@ export const versionAplicada = () => ({ sql: 'SELECT 1 WHERE changes()>0', args:
 // UPDATE aborta el batch entero: pagos, caja, auditoría e idempotencia incluidos.
 export const reclamarVersion = (env, tabla, row, now) => env.DB.prepare(`UPDATE ${tabla} SET version=?, updated_at=? WHERE id=?`).bind(row.version + 1, now, row.id);
 export function errorEscrituraGestion(e) {
-  for (const code of ['version_conflicto', 'cuenta_en_uso', 'entidad_con_historico_fiscal', 'concepto_del_sistema']) {
+  for (const code of ['version_conflicto', 'paqueteria_jornada_reservada', 'cuenta_en_uso', 'entidad_con_historico_fiscal', 'concepto_del_sistema']) {
     if (e.message.includes(code)) throw new HttpError(409, code);
   }
   for (const code of ['moneda_distinta', 'entidad_cuenta_distinta', 'cuenta_invalida', 'concepto_de_gestion', 'evento_compra_incoherente', 'evento_movimiento_incoherente', 'plan_supera_importe']) {

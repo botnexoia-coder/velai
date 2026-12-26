@@ -29,3 +29,6 @@ it('propuesta agrupa días o paquetes por tarifa sin duplicar registros facturad
  ];
  const p=lineasFactura(rows,'id:cliente-qa');expect(p?.lineas.map(l=>[l.cantidad,l.tarifa,l.total])).toEqual([[2,10000,20000],[1,13000,13000],[350,135,47250]]);expect(p?.excluidas).toBe(1);expect(p?.total).toBe(80250);
 });
+it('separa reserva del facturado y no propone dos veces una jornada reservada',()=>{
+ const rows=[jornada({id:'1',facturado:0,borrador_factura_id:'borrador'}),jornada({id:'2',facturado:0})];const s=resumenJornadas(rows);expect(s.facturado.known).toBe(0);expect(s.porFacturar.known).toBe(20000);expect(s.reservado.known).toBe(10000);expect(s.sinBorrador.known).toBe(10000);expect(lineasFactura(rows,'id:cliente-qa')?.total).toBe(10000);
+});
