@@ -7,7 +7,7 @@ CREATE TABLE g_paqueteria_factura_lotes (
  entidad_version INTEGER NOT NULL,
  tercero_id TEXT NOT NULL REFERENCES g_terceros(id),
  tercero_version INTEGER NOT NULL,
- desde TEXT NOT NULL, hasta TEXT NOT NULL CHECK(hasta>=desde),
+ desde TEXT NOT NULL, hasta TEXT NOT NULL CHECK(hasta>=desde AND substr(desde,1,7)=substr(hasta,1,7)),
  incluye_detalle INTEGER NOT NULL CHECK(incluye_detalle IN (0,1)),
  snapshot_json TEXT NOT NULL CHECK(json_valid(snapshot_json)),
  snapshot_sha256 TEXT NOT NULL CHECK(length(snapshot_sha256)=64),
@@ -31,7 +31,7 @@ CREATE INDEX idx_paq_factura_fuentes ON g_paqueteria_factura_fuentes(factura_id)
 CREATE TRIGGER g_paq_factura_lote_guard BEFORE INSERT ON g_paqueteria_factura_lotes BEGIN
  SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM g_facturas f JOIN g_entidades e ON e.id=f.entidad_id
    JOIN g_terceros t ON t.id=NEW.tercero_id WHERE f.id=NEW.factura_id AND f.entidad_id=NEW.entidad_id AND e.version=NEW.entidad_version
-    AND e.tipo='sociedad' AND t.version=NEW.tercero_version AND t.rol IN ('cliente','ambos')
+    AND e.tipo='sociedad' AND e.estado='activa' AND length(trim(COALESCE(e.nif,'')))>0 AND length(trim(COALESCE(e.direccion,'')))>0 AND t.version=NEW.tercero_version AND t.rol IN ('cliente','ambos')
     AND f.contraparte_nombre=t.nombre AND f.contraparte_nif IS t.nif AND f.contraparte_direccion IS t.direccion
     AND f.tipo='emitida' AND f.estado='borrador' AND f.origen='borrador' AND f.numero IS NULL AND f.clase='ordinaria'
     AND f.moneda='EUR' AND f.negocio='velai' AND f.tratamiento_fiscal='pendiente' AND f.IVA=0 AND f.retencion=0

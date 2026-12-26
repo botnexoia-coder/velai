@@ -292,11 +292,11 @@ fiscal.post(`${ROOT}/borradores-factura/vista-previa`,async c=>{
 const PAQ=`${ROOT}/paqueteria/facturacion`;
 fiscal.get(`${PAQ}/jornadas`,async c=>{
   const {env,scope,url}=partesAdmin(c);if(!esSocio(env,scope))fail('not_authorized',403);
-  return json(await listSources(env.DB,Object.fromEntries(url.searchParams)),200,NO_STORE);
+  return json(await listSources(env.DB,Object.fromEntries(url.searchParams),env.FACTURACION_INTERNA_ENTIDAD),200,NO_STORE);
 });
 fiscal.post(`${PAQ}/vista-previa`,async c=>{
   const {env,scope,request}=partesAdmin(c);if(!esSocio(env,scope))fail('not_authorized',403);
-  const s=await selection(env.DB,await bodyOf(request,selectionFields));
+  const s=await selection(env.DB,await bodyOf(request,selectionFields),env.FACTURACION_INTERNA_ENTIDAD);
   return json({seleccion_hash:s.seleccion_hash,base_provisional:s.snapshot.base_provisional,lineas:s.lineas,grupos:s.snapshot.grupos,fuentes:s.snapshot.fuentes.map(({id,version,fecha,ruta,modalidad,tarifa,paquetes,cantidad,subtotal})=>({id,version,fecha,ruta,modalidad,tarifa,paquetes,cantidad,subtotal})),cliente:s.snapshot.cliente},200,NO_STORE);
 });
 fiscal.post(`${PAQ}/borradores`,async c=>{
@@ -310,7 +310,7 @@ fiscal.post(`${PAQ}/borradores`,async c=>{
   const prior=await lotOf(env.DB,id);if(prior){await verify(id);return json({item:detalle(await invoice(env.DB,id)),anexo:publicAnnex(prior)},200,NO_STORE);}
   // Un UUID ocupado por una factura ordinaria nunca se adopta como lote.
   if(await env.DB.prepare('SELECT id FROM g_facturas WHERE id=?').bind(id).first()){const replay=await verify(id);return json({item:detalle(await invoice(env.DB,id)),anexo:publicAnnex(replay)},200,NO_STORE)}
-  let sel;try{sel=await selection(env.DB,req)}catch(e){const replay=await lotOf(env.DB,id);if(replay){await verify(id);return json({item:detalle(await invoice(env.DB,id)),anexo:publicAnnex(replay)},200,NO_STORE)}throw e;}
+  let sel;try{sel=await selection(env.DB,req,env.FACTURACION_INTERNA_ENTIDAD)}catch(e){const replay=await lotOf(env.DB,id);if(replay){await verify(id);return json({item:detalle(await invoice(env.DB,id)),anexo:publicAnnex(replay)},200,NO_STORE)}throw e;}
   if(sel.seleccion_hash!==b.seleccion_hash)fail('paqueteria_seleccion_desactualizada',409);
   const cliente=sel.scope.cliente;
   const invoiceBody={id,entidad_id:req.entidad_id,negocio:'velai',tipo:'emitida',estado:'borrador',origen:'borrador',clase:'ordinaria',tratamiento_fiscal:'pendiente',numero:null,fecha_emision:null,fecha_operacion:null,moneda:'EUR',contraparte_nombre:cliente.nombre,contraparte_nif:cliente.nif,contraparte_direccion:cliente.direccion,lineas:sel.lineas,serie_borrador:null};

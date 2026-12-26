@@ -4,9 +4,9 @@ import {fileURLToPath} from 'node:url';
 import {finanzasFixture} from '../../test/helpers/finanzas-fixture.js';
 test.use({locale:'es-ES',timezoneId:'Europe/Madrid'});
 test('facturación de paquetería: selección real, anexo y cancelación reservada',async({page})=>{
- const f=await finanzasFixture();
+ const entidad=crypto.randomUUID(),f=await finanzasFixture({emisorPaqueteria:entidad});
  try{
- const entidad=crypto.randomUUID(),cliente=crypto.randomUUID(),otro=crypto.randomUUID();
+ const cliente=crypto.randomUUID(),otro=crypto.randomUUID();
  await f.DB.prepare('INSERT INTO g_entidades(id,nombre,tipo,estado,nif,direccion,created_by,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)').bind(entidad,'Emisor ficticio QA','sociedad','activa','QA001','Domicilio QA','qa','2026-03-01','2026-03-01').run();
  const send=async(path:string,body:unknown)=>f.request(new Request('https://panel.test/api/admin/gestion/'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}));
  expect((await send('terceros',{id:cliente,nombre:'Cliente ficticio rutas',rol:'cliente'})).status).toBe(201);
